@@ -22,6 +22,11 @@ fi
 DEVICE_TARGET="aarch64-apple-ios"
 SIM_TARGET="aarch64-apple-ios-sim"
 
+# Without this, clang stamps object files with the host SDK's version (e.g.
+# 26.5) as the minimum OS, which is newer than project.yml's deploymentTarget
+# (17.0) and trips an Xcode link warning. Must match project.yml.
+export IPHONEOS_DEPLOYMENT_TARGET="17.0"
+
 echo "==> Building hn_core for $DEVICE_TARGET ($PROFILE)"
 (cd "$RUST_DIR" && cargo build --target "$DEVICE_TARGET" "${CARGO_PROFILE_FLAGS[@]}")
 
