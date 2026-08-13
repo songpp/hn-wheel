@@ -9,21 +9,17 @@ struct StoryDetailView: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                if let story = viewModel.story {
-                    StoryHeader(story: story)
-                }
-                if let errorMessage = viewModel.errorMessage {
-                    Text(errorMessage)
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(viewModel.comments, id: \.id) { comment in
-                    CommentRow(comment: comment)
-                    Divider()
-                }
+        List {
+            if let story = viewModel.story {
+                StoryHeader(story: story)
             }
-            .padding()
+            if let errorMessage = viewModel.errorMessage {
+                Text(errorMessage)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(viewModel.comments, id: \.id) { comment in
+                CommentRow(comment: comment)
+            }
         }
         .navigationTitle("Comments")
         .navigationBarTitleDisplayMode(.inline)
