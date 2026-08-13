@@ -45,15 +45,15 @@ cp "$BINDINGS_DIR/$FFI_MODULE_NAME.h" "$HEADERS_DIR/"
 cp "$BINDINGS_DIR/$FFI_MODULE_NAME.modulemap" "$HEADERS_DIR/module.modulemap"
 
 echo "==> Assembling $XCFRAMEWORK_NAME"
-rm -rf "$IOS_DIR/$XCFRAMEWORK_NAME"
+rm -rf "${IOS_DIR:?}/${XCFRAMEWORK_NAME:?}"
 xcodebuild -create-xcframework \
   -library "$DEVICE_LIB" -headers "$HEADERS_DIR" \
   -library "$SIM_LIB" -headers "$HEADERS_DIR" \
-  -output "$IOS_DIR/$XCFRAMEWORK_NAME" \
+  -output "${IOS_DIR:?}/${XCFRAMEWORK_NAME:?}" \
   >/dev/null
 
 echo "==> Writing ios/RustCore Swift package"
-rm -rf "$PACKAGE_DIR"
+rm -rf "${PACKAGE_DIR:?}"
 mkdir -p "$PACKAGE_DIR/Sources/RustCore"
 mv "$IOS_DIR/$XCFRAMEWORK_NAME" "$PACKAGE_DIR/$XCFRAMEWORK_NAME"
 cp "$BINDINGS_DIR/hn_core.swift" "$PACKAGE_DIR/Sources/RustCore/HnCore.swift"
