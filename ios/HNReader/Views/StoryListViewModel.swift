@@ -77,6 +77,14 @@ final class StoryListViewModel {
     private func setPage(_ items: [Story], page: UInt32) {
         pages[page] = items
         maxLoadedPage = max(maxLoadedPage ?? page, page)
+
+        // Pages are cached by (page, rank), not id, because HN's ranking
+        // shifts between fetches — the same story can legitimately land on
+        // two different pages across separate refreshes. Drop the repeat
+        // here rather than showing it twice / breaking ForEach's id
+        // uniqueness requirement.
+        var seenIds = Set<String>()
         stories = pages.keys.sorted().flatMap { pages[$0] ?? [] }
+            .filter { seenIds.insert($0.id).inserted }
     }
 }
