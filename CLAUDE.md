@@ -98,7 +98,7 @@ changes. Run `xcodebuild build` before committing Swift changes.
 
 - [x] **1** — SwiftUI only, Algolia direct, top stories list. No Rust yet.
 - [x] **2** — Move networking into Rust core, wire up UniFFI build.
-- [ ] **3** — Comment trees, SQLite cache, offline reading.
+- [x] **3** — Comment trees, SQLite cache, offline reading.
 - [ ] **4** — Login, vote, reply.
 
 Do not start a milestone before the previous one builds and runs on a

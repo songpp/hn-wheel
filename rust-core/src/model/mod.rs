@@ -7,3 +7,106 @@ pub struct Story {
     pub points: i32,
     pub num_comments: i32,
 }
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FlatComment {
+    pub id: String,
+    pub author: Option<String>,
+    pub text: Option<String>,
+    pub depth: u32,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct StoryDetail {
+    pub story: Story,
+    pub comments: Vec<FlatComment>,
+}
+
+/// Internal only — never crosses the FFI boundary. `api::algolia` builds
+/// this from the recursive Algolia item response; `flatten_comments` turns
+/// it into the flat, depth-tagged shape UniFFI is allowed to export.
+pub(crate) struct CommentNode {
+    pub id: String,
+    pub author: Option<String>,
+    pub text: Option<String>,
+    pub created_at: i64,
+    pub children: Vec<CommentNode>,
+}
+
+pub(crate) fn flatten_comments(nodes: Vec<CommentNode>) -> Vec<FlatComment> {
+    let mut out = Vec::new();
+    for node in nodes {
+        flatten_into(node, 0, &mut out);
+    }
+    out
+}
+
+fn flatten_into(node: CommentNode, depth: u32, out: &mut Vec<FlatComment>) {
+    out.push(FlatComment {
+        id: node.id,
+        author: node.author,
+        text: node.text,
+        depth,
+        created_at: node.created_at,
+    });
+    for child in node.children {
+        flatten_into(child, depth + 1, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leaf(id: &str) -> CommentNode {
+        CommentNode {
+            id: id.to_string(),
+            author: Some("someone".to_string()),
+            text: Some("text".to_string()),
+            created_at: 0,
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn flattens_depth_first_preserving_order_and_depth() {
+        // 1
+        // ├─ 2
+        // │  └─ 3
+        // └─ 4
+        let tree = vec![
+            CommentNode {
+                children: vec![CommentNode {
+                    children: vec![leaf("3")],
+                    ..leaf("2")
+                }],
+                ..leaf("1")
+            },
+            leaf("4"),
+        ];
+
+        let flat = flatten_comments(tree);
+
+        let ids_and_depths: Vec<(&str, u32)> =
+            flat.iter().map(|c| (c.id.as_str(), c.depth)).collect();
+        assert_eq!(
+            ids_and_depths,
+            vec![("1", 0), ("2", 1), ("3", 2), ("4", 0)]
+        );
+    }
+
+    #[test]
+    fn preserves_deleted_comments_as_placeholders() {
+        let deleted = CommentNode {
+            author: None,
+            text: None,
+            ..leaf("5")
+        };
+        let flat = flatten_comments(vec![deleted]);
+
+        assert_eq!(flat.len(), 1);
+        assert!(flat[0].author.is_none());
+        assert!(flat[0].text.is_none());
+    }
+}

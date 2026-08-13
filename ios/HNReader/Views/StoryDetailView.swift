@@ -1,0 +1,93 @@
+import RustCore
+import SwiftUI
+
+struct StoryDetailView: View {
+    @State private var viewModel: StoryDetailViewModel
+
+    init(client: HnClient, storyId: String) {
+        _viewModel = State(initialValue: StoryDetailViewModel(client: client, storyId: storyId))
+    }
+
+    var body: some View {
+        List {
+            if let story = viewModel.story {
+                StoryHeader(story: story)
+            }
+            if let errorMessage = viewModel.errorMessage {
+                Text(errorMessage)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(viewModel.comments, id: \.id) { comment in
+                CommentRow(comment: comment)
+            }
+        }
+        .navigationTitle("Comments")
+        .navigationBarTitleDisplayMode(.inline)
+        .overlay {
+            if viewModel.isLoading && viewModel.story == nil {
+                ProgressView()
+            }
+        }
+        .refreshable {
+            await viewModel.refresh()
+        }
+        .task {
+            await viewModel.loadIfNeeded()
+        }
+    }
+}
+
+private struct StoryHeader: View {
+    let story: Story
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(story.title)
+                .font(.headline)
+            if let url = story.url {
+                Text(url)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text("\(story.points) points by \(story.author) · \(story.numComments) comments")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct CommentRow: View {
+    let comment: FlatComment
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(comment.author ?? "[deleted]")
+                    .font(.caption.bold())
+                Text(relativeTime(comment.createdAt))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let text = comment.text {
+                Text(text)
+                    .font(.body)
+            }
+        }
+        .padding(.leading, CGFloat(comment.depth) * 12)
+    }
+
+    private func relativeTime(_ createdAt: Int64) -> String {
+        Date(timeIntervalSince1970: TimeInterval(createdAt))
+            .formatted(.relative(presentation: .named))
+    }
+}
+
+#Preview {
+    NavigationStack {
+        StoryDetailView(
+            client: try! HnClient(dbPath: NSTemporaryDirectory() + "preview.sqlite"),
+            storyId: "1"
+        )
+    }
+}

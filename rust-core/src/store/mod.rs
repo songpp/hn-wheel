@@ -1,0 +1,266 @@
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::model::{FlatComment, Story};
+
+pub(crate) struct Store(Mutex<Connection>);
+
+impl Store {
+    pub(crate) fn open(path: &str) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        Self::from_connection(conn)
+    }
+
+    fn from_connection(conn: Connection) -> rusqlite::Result<Self> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS story_page_items (
+                page INTEGER NOT NULL,
+                rank INTEGER NOT NULL,
+                id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                url TEXT,
+                author TEXT NOT NULL,
+                points INTEGER NOT NULL,
+                num_comments INTEGER NOT NULL,
+                PRIMARY KEY (page, rank)
+            );
+            CREATE TABLE IF NOT EXISTS story_details (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                url TEXT,
+                author TEXT NOT NULL,
+                points INTEGER NOT NULL,
+                num_comments INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS comments (
+                story_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                id TEXT NOT NULL,
+                author TEXT,
+                text TEXT,
+                depth INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (story_id, position)
+            );",
+        )?;
+        Ok(Self(Mutex::new(conn)))
+    }
+
+    /// Recovers the guard on a poisoned mutex instead of unwrapping — a
+    /// panicked-while-locked bug elsewhere shouldn't take down the whole
+    /// process across the FFI boundary.
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn load_story_page(&self, page: u32) -> rusqlite::Result<Vec<Story>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, url, author, points, num_comments
+             FROM story_page_items WHERE page = ?1 ORDER BY rank ASC",
+        )?;
+        stmt.query_map(params![page], story_from_row)?.collect()
+    }
+
+    pub(crate) fn save_story_page(&self, page: u32, stories: &[Story]) -> rusqlite::Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM story_page_items WHERE page = ?1",
+            params![page],
+        )?;
+        for (rank, story) in stories.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO story_page_items
+                    (page, rank, id, title, url, author, points, num_comments)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    page,
+                    rank as i64,
+                    story.id,
+                    story.title,
+                    story.url,
+                    story.author,
+                    story.points,
+                    story.num_comments,
+                ],
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub(crate) fn load_story(&self, id: &str) -> rusqlite::Result<Option<Story>> {
+        self.conn()
+            .query_row(
+                "SELECT id, title, url, author, points, num_comments
+                 FROM story_details WHERE id = ?1",
+                params![id],
+                story_from_row,
+            )
+            .optional()
+    }
+
+    pub(crate) fn save_story(&self, story: &Story) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT INTO story_details (id, title, url, author, points, num_comments)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                url = excluded.url,
+                author = excluded.author,
+                points = excluded.points,
+                num_comments = excluded.num_comments",
+            params![
+                story.id,
+                story.title,
+                story.url,
+                story.author,
+                story.points,
+                story.num_comments,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn load_comments(&self, story_id: &str) -> rusqlite::Result<Vec<FlatComment>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, author, text, depth, created_at
+             FROM comments WHERE story_id = ?1 ORDER BY position ASC",
+        )?;
+        stmt.query_map(params![story_id], |row| {
+            Ok(FlatComment {
+                id: row.get(0)?,
+                author: row.get(1)?,
+                text: row.get(2)?,
+                depth: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?
+        .collect()
+    }
+
+    pub(crate) fn save_comments(
+        &self,
+        story_id: &str,
+        comments: &[FlatComment],
+    ) -> rusqlite::Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM comments WHERE story_id = ?1",
+            params![story_id],
+        )?;
+        for (position, comment) in comments.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO comments (story_id, position, id, author, text, depth, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    story_id,
+                    position as i64,
+                    comment.id,
+                    comment.author,
+                    comment.text,
+                    comment.depth,
+                    comment.created_at,
+                ],
+            )?;
+        }
+        tx.commit()
+    }
+}
+
+fn story_from_row(row: &rusqlite::Row) -> rusqlite::Result<Story> {
+    Ok(Story {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        url: row.get(2)?,
+        author: row.get(3)?,
+        points: row.get(4)?,
+        num_comments: row.get(5)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn story(id: &str) -> Story {
+        Story {
+            id: id.to_string(),
+            title: format!("title {id}"),
+            url: Some(format!("https://example.com/{id}")),
+            author: "alice".to_string(),
+            points: 10,
+            num_comments: 2,
+        }
+    }
+
+    fn comment(id: &str, depth: u32) -> FlatComment {
+        FlatComment {
+            id: id.to_string(),
+            author: Some("bob".to_string()),
+            text: Some("hello".to_string()),
+            depth,
+            created_at: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn round_trips_a_story_page() {
+        let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+
+        let stories = vec![story("1"), story("2")];
+        store.save_story_page(0, &stories).unwrap();
+
+        let loaded = store.load_story_page(0).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].id, "1");
+        assert_eq!(loaded[1].id, "2");
+        assert!(store.load_story_page(1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn refreshing_a_page_replaces_its_contents() {
+        let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+
+        store.save_story_page(0, &[story("1"), story("2")]).unwrap();
+        store.save_story_page(0, &[story("3")]).unwrap();
+
+        let loaded = store.load_story_page(0).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "3");
+    }
+
+    #[test]
+    fn round_trips_story_details() {
+        let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+
+        assert!(store.load_story("1").unwrap().is_none());
+
+        store.save_story(&story("1")).unwrap();
+        assert_eq!(store.load_story("1").unwrap().unwrap().title, "title 1");
+
+        let mut updated = story("1");
+        updated.points = 999;
+        store.save_story(&updated).unwrap();
+        assert_eq!(store.load_story("1").unwrap().unwrap().points, 999);
+    }
+
+    #[test]
+    fn round_trips_comments_preserving_order_and_depth() {
+        let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+
+        let comments = vec![comment("1", 0), comment("2", 1), comment("3", 0)];
+        store.save_comments("story-a", &comments).unwrap();
+
+        let loaded = store.load_comments("story-a").unwrap();
+        let ids_and_depths: Vec<(&str, u32)> =
+            loaded.iter().map(|c| (c.id.as_str(), c.depth)).collect();
+        assert_eq!(ids_and_depths, vec![("1", 0), ("2", 1), ("3", 0)]);
+        assert!(store.load_comments("story-b").unwrap().is_empty());
+    }
+}

@@ -2,7 +2,13 @@ import RustCore
 import SwiftUI
 
 struct StoryListView: View {
-    @State private var viewModel = StoryListViewModel()
+    let client: HnClient
+    @State private var viewModel: StoryListViewModel
+
+    init(client: HnClient) {
+        self.client = client
+        _viewModel = State(initialValue: StoryListViewModel(client: client))
+    }
 
     var body: some View {
         NavigationStack {
@@ -12,20 +18,32 @@ struct StoryListView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(viewModel.stories, id: \.id) { story in
-                    StoryRow(story: story)
+                    NavigationLink(value: story.id) {
+                        StoryRow(story: story)
+                    }
+                    .onAppear {
+                        Task { await viewModel.loadNextPageIfNeeded(currentItem: story) }
+                    }
+                }
+                if viewModel.isLoadingMore {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
                 }
             }
             .navigationTitle("Top Stories")
+            .navigationDestination(for: String.self) { storyId in
+                StoryDetailView(client: client, storyId: storyId)
+            }
             .overlay {
                 if viewModel.isLoading && viewModel.stories.isEmpty {
                     ProgressView()
                 }
             }
             .refreshable {
-                await viewModel.loadStories()
+                await viewModel.refresh()
             }
             .task {
-                await viewModel.loadStories()
+                await viewModel.loadFirstPageIfNeeded()
             }
         }
     }
@@ -46,5 +64,5 @@ private struct StoryRow: View {
 }
 
 #Preview {
-    StoryListView()
+    StoryListView(client: try! HnClient(dbPath: NSTemporaryDirectory() + "preview.sqlite"))
 }
