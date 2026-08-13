@@ -1,3 +1,4 @@
+import RustCore
 import SwiftUI
 
 struct StoryListView: View {
@@ -10,7 +11,7 @@ struct StoryListView: View {
                     Text(errorMessage)
                         .foregroundStyle(.secondary)
                 }
-                ForEach(viewModel.stories) { story in
+                ForEach(viewModel.stories, id: \.id) { story in
                     StoryRow(story: story)
                 }
             }

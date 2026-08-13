@@ -6,12 +6,17 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+packages:
+  RustCore:
+    path: RustCore
 targets:
   HNReader:
     type: application
     platform: iOS
     sources:
       - path: HNReader
+    dependencies:
+      - package: RustCore
     info:
       path: HNReader/Info.plist
       properties:
