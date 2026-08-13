@@ -134,39 +134,153 @@ fn comment_to_node(comment: AlgoliaComment) -> CommentNode {
     CommentNode {
         id: comment.id.to_string(),
         author: comment.author,
-        text: comment.text.as_deref().map(html_to_plain_text),
+        text: comment.text.as_deref().map(html_to_markdown),
         created_at: comment.created_at_i.unwrap_or(0),
         children: comment.children.into_iter().map(comment_to_node).collect(),
     }
 }
 
-/// HN comment bodies only ever contain `<p>`, `<i>`, `<a href>` and
-/// `<pre><code>` — a hand-rolled strip is enough and keeps Swift strictly
-/// presentational (no HTML parsing on the client) without pulling in an
-/// HTML-parsing dependency for four tags.
-fn html_to_plain_text(html: &str) -> String {
-    // `<p>` needs to leave a paragraph break behind, so swap it in before
-    // the generic tag strip below turns every tag into nothing.
-    let with_breaks = html.replace("<p>", "\n\n");
+enum Token<'a> {
+    Tag(&'a str),
+    Text(&'a str),
+}
 
-    let mut out = String::with_capacity(with_breaks.len());
-    let mut in_tag = false;
-    for ch in with_breaks.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if in_tag => {}
-            _ => out.push(ch),
+fn tokenize(html: &str) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        if lt > 0 {
+            tokens.push(Token::Text(&rest[..lt]));
+        }
+        rest = &rest[lt + 1..];
+        match rest.find('>') {
+            Some(gt) => {
+                tokens.push(Token::Tag(&rest[..gt]));
+                rest = &rest[gt + 1..];
+            }
+            // Unterminated '<' — shouldn't happen in well-formed HN markup,
+            // but treat it as literal text rather than losing the rest.
+            None => {
+                tokens.push(Token::Text(rest));
+                rest = "";
+            }
+        }
+    }
+    if !rest.is_empty() {
+        tokens.push(Token::Text(rest));
+    }
+    tokens
+}
+
+/// HN comment bodies only ever contain `<p>`, `<i>`, `<a href>` and
+/// `<pre><code>` — a hand-rolled tokenizer is enough, no need for an
+/// HTML-parsing dependency for four tags. Output is a small Markdown subset
+/// (just links survive as `[text](<url>)`) rather than plain text, so Swift
+/// can render it with `AttributedString(markdown:)` — tappable links without
+/// any HTML parsing on the client, keeping Swift strictly presentational.
+fn html_to_markdown(html: &str) -> String {
+    let mut out = String::new();
+    let mut open_link_href: Option<String> = None;
+
+    for token in tokenize(html) {
+        match token {
+            Token::Text(text) => out.push_str(&escape_markdown(&decode_entities(text))),
+            Token::Tag(tag) => {
+                let lower = tag.trim().to_ascii_lowercase();
+                if lower == "p" {
+                    out.push_str("\n\n");
+                } else if lower == "a" || lower.starts_with("a ") {
+                    if let Some(href) = extract_href(tag) {
+                        out.push('[');
+                        open_link_href = Some(decode_entities(&href));
+                    }
+                } else if lower == "/a"
+                    && let Some(href) = open_link_href.take()
+                {
+                    out.push_str("](<");
+                    out.push_str(&href);
+                    out.push_str(">)");
+                }
+                // <i>, </i>, <pre>, <code> and their closing tags are
+                // intentionally dropped — only links need to survive.
+            }
         }
     }
 
-    out.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#x27;", "'")
-        .trim()
-        .to_string()
+    out.trim().to_string()
+}
+
+fn extract_href(tag: &str) -> Option<String> {
+    let marker = "href=\"";
+    let start = tag.find(marker)? + marker.len();
+    let end = tag[start..].find('"')? + start;
+    Some(tag[start..end].to_string())
+}
+
+/// Escapes Markdown-active characters in literal comment text so arbitrary
+/// user text can't be misread as Markdown syntax by the Swift-side parser.
+/// `<`/`>` go out as entities rather than a backslash escape because
+/// CommonMark parses bare `<...>` as inline raw HTML — entities are decoded
+/// back to the literal character for display without reopening that door.
+fn escape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\\' | '`' | '*' | '_' | '[' | ']' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let decoded = rest
+            .find(';')
+            .and_then(|semi| decode_one_entity(&rest[1..semi]).map(|ch| (ch, semi)));
+        match decoded {
+            Some((ch, semi)) => {
+                out.push(ch);
+                rest = &rest[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_one_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => {
+            if let Some(hex) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+                u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+            } else {
+                entity
+                    .strip_prefix('#')?
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -197,11 +311,33 @@ mod tests {
     }
 
     #[test]
-    fn strips_tags_and_decodes_entities() {
-        let html = "<p>Quoting &quot;Rust&quot; &amp; <a href=\"https://example.com\">a link</a>.";
+    fn strips_non_link_tags_and_decodes_entities() {
+        let html = "<p>Quoting &quot;Rust&quot; &amp; <i>emphasis</i>.";
+        assert_eq!(html_to_markdown(html), "Quoting \"Rust\" & emphasis.");
+    }
+
+    #[test]
+    fn decodes_numeric_and_hex_entities() {
+        assert_eq!(html_to_markdown("a&#x2F;b&#47;c"), "a/b/c");
+    }
+
+    #[test]
+    fn turns_anchor_tags_into_markdown_links() {
+        let html = "<p>See <a href=\"https://example.com/foo&amp;bar\">this</a>.";
         assert_eq!(
-            html_to_plain_text(html),
-            "Quoting \"Rust\" & a link."
+            html_to_markdown(html),
+            "See [this](<https://example.com/foo&bar>)."
+        );
+    }
+
+    #[test]
+    fn escapes_markdown_special_characters_in_plain_text() {
+        // A raw '<' here would be parsed as an (unrecognized) tag — HN's API
+        // always HTML-escapes literal angle brackets in user text, so this
+        // is what real input looks like.
+        assert_eq!(
+            html_to_markdown("a_b [not a link] *bold* &lt;tag-looking&gt;"),
+            r"a\_b \[not a link\] \*bold\* &lt;tag-looking&gt;"
         );
     }
 

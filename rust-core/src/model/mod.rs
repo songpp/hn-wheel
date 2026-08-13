@@ -12,6 +12,9 @@ pub struct Story {
 pub struct FlatComment {
     pub id: String,
     pub author: Option<String>,
+    /// A small Markdown subset: links survive as `[text](<url>)`, everything
+    /// else is escaped plain text. Render with `AttributedString(markdown:)`
+    /// on the Swift side rather than displaying raw.
     pub text: Option<String>,
     pub depth: u32,
     pub created_at: i64,
