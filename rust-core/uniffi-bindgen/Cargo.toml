@@ -1,0 +1,12 @@
+# Host-only CLI that generates the Swift bindings. It lives in its own crate
+# so that uniffi's `cli` feature — which pulls in the ~80 MB `uniffi_bindgen`
+# crate — stays out of hn_core's dependency graph and is never cross-compiled
+# for the iOS targets.
+[package]
+name = "uniffi-bindgen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+uniffi = { version = "0.32.0", features = ["cli"] }

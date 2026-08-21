@@ -18,6 +18,9 @@ rust-core/          Rust workspace — all logic
   src/store/        SQLite cache (rusqlite), pagination
   src/model/        Domain types, comment-tree flattening
   src/lib.rs        UniFFI interface — the ONLY public surface
+  uniffi-bindgen/   Host-only bindings CLI. Separate crate on purpose:
+                    keeps uniffi's `cli` feature out of hn_core's graph
+                    so uniffi_bindgen is never cross-compiled for iOS.
 ios/                SwiftUI app
   HNReader/         Views, @Observable view models, Keychain
   project.yml       XcodeGen manifest — EDIT THIS, never .xcodeproj

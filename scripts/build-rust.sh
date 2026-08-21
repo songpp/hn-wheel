@@ -39,7 +39,7 @@ SIM_LIB="$RUST_DIR/target/$SIM_TARGET/$CARGO_PROFILE_DIR/libhn_core.a"
 echo "==> Generating Swift bindings"
 BINDINGS_DIR="$(mktemp -d)"
 trap 'rm -rf "$BINDINGS_DIR"' EXIT
-(cd "$RUST_DIR" && cargo run --quiet --bin uniffi-bindgen -- generate \
+(cd "$RUST_DIR" && cargo run --quiet -p uniffi-bindgen -- generate \
   --library "target/$SIM_TARGET/$CARGO_PROFILE_DIR/libhn_core.a" \
   --language swift \
   --out-dir "$BINDINGS_DIR")
