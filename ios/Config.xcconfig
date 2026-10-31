@@ -1,0 +1,7 @@
+// Shared build settings, applied to every configuration via project.yml.
+//
+// Per-developer settings (signing team) live in Local.xcconfig, which is
+// gitignored. Copy Local.xcconfig.example to Local.xcconfig and fill it in.
+// The `?` makes the include optional, so a fresh clone still generates and
+// builds for the simulator without it.
+#include? "Local.xcconfig"

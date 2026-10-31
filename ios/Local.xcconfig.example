@@ -1,0 +1,4 @@
+// Copy to Local.xcconfig (gitignored) and set your own values.
+// Find your team ID in Xcode > Settings > Accounts, or on
+// developer.apple.com under Membership details.
+DEVELOPMENT_TEAM = YOUR_TEAM_ID

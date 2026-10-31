@@ -8,5 +8,18 @@ DerivedData/
 ios/RustCore/
 rust-core/target/
 
+# Local-only config and credentials — never commit
+ios/Local.xcconfig
+*.p12
+*.p8
+*.mobileprovision
+.env
+.env.*
+
+# Editor / tool state (also in the global ignore; repeated so clones and CI agree)
+.claude/
+.history/
+.vscode/
+
 # macOS
 .DS_Store
