@@ -20,26 +20,30 @@ final class ThreadSummaryViewModel {
         self.storyId = storyId
     }
 
-    /// Shows a previously generated summary, if any. Reads SQLite only, so it
+    /// Shows `model`'s previously generated summary, or clears the card if
+    /// that model hasn't summarized this thread yet. Reads SQLite only, so it
     /// works offline and costs nothing.
     @MainActor
-    func loadCached() async {
-        guard summary == nil else { return }
-        if let cached = try? await client.cachedThreadSummary(storyId: storyId, language: language) {
-            summary = cached
-        }
+    func loadCached(model: SummaryModel) async {
+        guard !isLoading else { return }
+        errorMessage = nil
+        summary = try? await client.cachedThreadSummary(
+            storyId: storyId, language: language, model: model)
     }
 
-    /// Calls the model. A failure keeps any summary already on screen.
+    /// Calls `model`. A failure keeps any summary already on screen. The
+    /// view disables the model picker while this runs, so the result always
+    /// belongs to the model currently selected.
     @MainActor
-    func generate() async {
+    func generate(model: SummaryModel) async {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
         do {
-            summary = try await client.generateThreadSummary(storyId: storyId, language: language)
+            summary = try await client.generateThreadSummary(
+                storyId: storyId, language: language, model: model)
         } catch HnError.NoApiKey {
             needsKey = true
         } catch HnError.ApiKeyRejected {

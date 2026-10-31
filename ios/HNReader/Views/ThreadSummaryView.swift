@@ -4,6 +4,9 @@ import SwiftUI
 /// A single List row: either the "Summarize" button, a spinner, or the result.
 struct ThreadSummaryView: View {
     let viewModel: ThreadSummaryViewModel
+    // @Bindable lets the model Picker below write straight into the
+    // @Observable settings object (`$settings.model`).
+    @Bindable var settings: AISettings
     let canSummarize: Bool
 
     // With nothing to show, emit no row at all rather than an empty card.
@@ -41,24 +44,59 @@ struct ThreadSummaryView: View {
                     Text("Summarizing…")
                         .foregroundStyle(Theme.muted)
                 }
-            } else if canSummarize {
-                // Rows in a List are one big tap target by default; .borderless
-                // makes just the button respond to the tap.
-                Button {
-                    Task { await viewModel.generate() }
-                } label: {
-                    Label(
-                        viewModel.summary == nil ? "Summarize discussion" : "Regenerate",
-                        systemImage: "sparkles"
-                    )
-                }
-                .buttonStyle(.borderless)
+            }
+            if canSummarize || viewModel.summary != nil {
+                controls
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.hairline, lineWidth: 1))
+    }
+
+    private var controls: some View {
+        HStack {
+            // Rows in a List are one big tap target by default; .borderless
+            // makes just the button respond to the tap.
+            Button {
+                Task { await viewModel.generate(model: settings.model) }
+            } label: {
+                Label(
+                    viewModel.summary == nil ? "Summarize discussion" : "Regenerate",
+                    systemImage: "sparkles"
+                )
+            }
+            .buttonStyle(.borderless)
+            .disabled(viewModel.isLoading || !canSummarize)
+
+            Spacer()
+
+            // Each model keeps its own cached summary, so switching shows that
+            // model's result (or an empty card) and Summarize runs it fresh.
+            Menu {
+                Picker("Model", selection: $settings.model) {
+                    ForEach(SummaryModel.pickerOrder, id: \.self) { model in
+                        Text(model.displayName).tag(model)
+                    }
+                }
+            } label: {
+                Label(settings.model.displayName, systemImage: "chevron.up.chevron.down")
+                    .labelStyle(TrailingIconLabelStyle())
+                    .font(.footnote)
+            }
+            .disabled(viewModel.isLoading)
+        }
+    }
+}
+
+/// Text first, icon after it: the usual look of a dropdown trigger.
+private struct TrailingIconLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.title
+            configuration.icon.imageScale(.small)
+        }
     }
 }
 
@@ -116,9 +154,9 @@ private struct SummaryContent: View {
         let date = Date(timeIntervalSince1970: TimeInterval(summary.generatedAt))
             .formatted(.relative(presentation: .named))
         if summary.commentsIncluded < summary.commentsTotal {
-            return "AI-generated from \(summary.commentsIncluded) of \(summary.commentsTotal) comments (deepest replies omitted) · \(date)"
+            return "\(summary.model.displayName) · \(summary.commentsIncluded) of \(summary.commentsTotal) comments (deepest replies omitted) · \(date)"
         }
-        return "AI-generated from \(summary.commentsTotal) comments · \(date)"
+        return "\(summary.model.displayName) · \(summary.commentsTotal) comments · \(date)"
     }
 }
 

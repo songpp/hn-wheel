@@ -25,6 +25,7 @@ struct StoryDetailView: View {
             // the thread has loaded.
             ThreadSummaryView(
                 viewModel: summaryViewModel,
+                settings: aiSettings,
                 canSummarize: !viewModel.comments.isEmpty
             )
             .listRowBackground(Theme.paper)
@@ -77,8 +78,10 @@ struct StoryDetailView: View {
         .task {
             await viewModel.loadIfNeeded()
         }
-        .task {
-            await summaryViewModel.loadCached()
+        // `id:` re-runs the task whenever the selected model changes, so the
+        // card swaps to that model's cached summary.
+        .task(id: aiSettings.model) {
+            await summaryViewModel.loadCached(model: aiSettings.model)
         }
     }
 }
