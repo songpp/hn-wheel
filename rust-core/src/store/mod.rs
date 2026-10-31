@@ -44,6 +44,14 @@ impl Store {
                 depth INTEGER NOT NULL,
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY (story_id, position)
+            );
+            -- Summaries cost money to regenerate, so they're cached per
+            -- (story, language). `json` is a serialized ThreadSummary.
+            CREATE TABLE IF NOT EXISTS thread_summaries (
+                story_id TEXT NOT NULL,
+                language TEXT NOT NULL,
+                json TEXT NOT NULL,
+                PRIMARY KEY (story_id, language)
             );",
         )?;
         Ok(Self(Mutex::new(conn)))
@@ -171,6 +179,34 @@ impl Store {
         }
         tx.commit()
     }
+
+    pub(crate) fn load_summary_json(
+        &self,
+        story_id: &str,
+        language: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        self.conn()
+            .query_row(
+                "SELECT json FROM thread_summaries WHERE story_id = ?1 AND language = ?2",
+                params![story_id, language],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub(crate) fn save_summary_json(
+        &self,
+        story_id: &str,
+        language: &str,
+        json: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT INTO thread_summaries (story_id, language, json) VALUES (?1, ?2, ?3)
+             ON CONFLICT(story_id, language) DO UPDATE SET json = excluded.json",
+            params![story_id, language, json],
+        )?;
+        Ok(())
+    }
 }
 
 fn story_from_row(row: &rusqlite::Row) -> rusqlite::Result<Story> {
@@ -262,5 +298,20 @@ mod tests {
             loaded.iter().map(|c| (c.id.as_str(), c.depth)).collect();
         assert_eq!(ids_and_depths, vec![("1", 0), ("2", 1), ("3", 0)]);
         assert!(store.load_comments("story-b").unwrap().is_empty());
+    }
+
+    #[test]
+    fn summaries_are_keyed_by_story_and_language() {
+        let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+
+        assert!(store.load_summary_json("1", "en").unwrap().is_none());
+
+        store.save_summary_json("1", "en", "{\"v\":1}").unwrap();
+        store.save_summary_json("1", "zh-Hant", "{\"v\":2}").unwrap();
+        assert_eq!(store.load_summary_json("1", "en").unwrap().unwrap(), "{\"v\":1}");
+        assert_eq!(store.load_summary_json("1", "zh-Hant").unwrap().unwrap(), "{\"v\":2}");
+
+        store.save_summary_json("1", "en", "{\"v\":3}").unwrap();
+        assert_eq!(store.load_summary_json("1", "en").unwrap().unwrap(), "{\"v\":3}");
     }
 }

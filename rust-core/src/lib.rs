@@ -1,10 +1,12 @@
 mod api;
 mod model;
 mod store;
+mod summary;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use model::{FlatComment, Story, StoryDetail};
+pub use model::{FlatComment, Position, Story, StoryDetail, ThreadSummary};
 
 uniffi::setup_scaffolding!();
 
@@ -17,12 +19,26 @@ pub enum HnError {
     Decode(String),
     #[error("storage error: {0}")]
     Storage(String),
+    /// An AI call was attempted before `set_api_key`.
+    #[error("no Anthropic API key configured")]
+    NoApiKey,
+    /// Anthropic returned 401/403. Swift should send the user back to key entry.
+    #[error("Anthropic rejected the API key")]
+    ApiKeyRejected,
+    /// Anything else the AI path can fail on: refusal, truncation, quota.
+    #[error("AI request failed: {0}")]
+    Ai(String),
+    #[error("not found: {0}")]
+    NotFound(String),
 }
 
 #[derive(uniffi::Object)]
 pub struct HnClient {
     http: reqwest::Client,
     store: Arc<store::Store>,
+    /// Lives in memory only. Swift owns persistence (Keychain) and hands the
+    /// key over at launch, so Rust never touches secure storage.
+    api_key: Mutex<Option<String>>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -37,7 +53,18 @@ impl HnClient {
         Ok(Self {
             http: reqwest::Client::new(),
             store: Arc::new(store),
+            api_key: Mutex::new(None),
         })
+    }
+
+    /// `None` or a blank string clears the key.
+    pub fn set_api_key(&self, key: Option<String>) {
+        let key = key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
+        *self.api_key.lock().unwrap_or_else(|p| p.into_inner()) = key;
+    }
+
+    pub fn has_api_key(&self) -> bool {
+        self.api_key().is_some()
     }
 
     pub async fn cached_top_stories(&self, page: u32) -> Result<Vec<Story>, HnError> {
@@ -83,6 +110,86 @@ impl HnClient {
 
         Ok(StoryDetail { story, comments })
     }
+
+    /// `language` is a BCP 47 tag (e.g. "zh-Hant"); it's part of the cache key.
+    pub async fn cached_thread_summary(
+        &self,
+        story_id: String,
+        language: String,
+    ) -> Result<Option<ThreadSummary>, HnError> {
+        let store = Arc::clone(&self.store);
+        let json = run_blocking(move || store.load_summary_json(&story_id, &language)).await?;
+        Ok(json.and_then(|json| {
+            // A row from an older schema is a cache miss, not an error.
+            serde_json::from_str(&json)
+                .inspect_err(|err| tracing::warn!("discarding undecodable cached summary: {err}"))
+                .ok()
+        }))
+    }
+
+    /// Summarizes from the comments already in the SQLite cache, so the
+    /// thread never crosses the FFI boundary a second time. The story must
+    /// have been opened (and so cached) first.
+    pub async fn generate_thread_summary(
+        &self,
+        story_id: String,
+        language: String,
+    ) -> Result<ThreadSummary, HnError> {
+        let api_key = self.api_key().ok_or(HnError::NoApiKey)?;
+
+        let store = Arc::clone(&self.store);
+        let id = story_id.clone();
+        let cached = run_blocking(move || {
+            let Some(story) = store.load_story(&id)? else {
+                return Ok(None);
+            };
+            let comments = store.load_comments(&id)?;
+            Ok(Some((story, comments)))
+        })
+        .await?;
+        let Some((story, comments)) = cached else {
+            return Err(HnError::NotFound(format!("story {story_id} isn't cached")));
+        };
+
+        let prompt = summary::build_prompt(&story, &comments, &language)?;
+        let text = api::anthropic::complete_json(
+            &self.http,
+            &api_key,
+            &prompt.system,
+            &prompt.user,
+            summary::schema(),
+        )
+        .await?;
+        let result = summary::parse_summary(&text, &prompt, now_unix())?;
+
+        let json =
+            serde_json::to_string(&result).map_err(|err| HnError::Decode(err.to_string()))?;
+        let store = Arc::clone(&self.store);
+        // The call is already paid for; failing to cache it shouldn't throw
+        // the result away.
+        if let Err(err) =
+            run_blocking(move || store.save_summary_json(&story_id, &language, &json)).await
+        {
+            tracing::warn!("couldn't cache thread summary: {err}");
+        }
+
+        Ok(result)
+    }
+}
+
+impl HnClient {
+    fn api_key(&self) -> Option<String> {
+        self.api_key
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// `rusqlite` is synchronous; running it inline in an async fn would block

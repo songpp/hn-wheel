@@ -26,6 +26,28 @@ pub struct StoryDetail {
     pub comments: Vec<FlatComment>,
 }
 
+/// One stance taken in a discussion. Serde derives because the whole
+/// `ThreadSummary` is cached as JSON.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct Position {
+    pub label: String,
+    pub summary: String,
+    /// Usernames of commenters who argue this position.
+    pub authors: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct ThreadSummary {
+    pub overview: String,
+    pub positions: Vec<Position>,
+    pub objections: Vec<String>,
+    /// Large threads are trimmed (deepest replies first) to bound cost. The
+    /// UI shows these so a partial summary never passes as a full one.
+    pub comments_included: u32,
+    pub comments_total: u32,
+    pub generated_at: i64,
+}
+
 /// Internal only — never crosses the FFI boundary. `api::algolia` builds
 /// this from the recursive Algolia item response; `flatten_comments` turns
 /// it into the flat, depth-tagged shape UniFFI is allowed to export.
