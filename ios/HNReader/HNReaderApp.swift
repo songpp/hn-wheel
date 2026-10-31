@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct HNReaderApp: App {
     private let client: HnClient
+    @State private var aiSettings: AISettings
 
     init() {
         let supportDir = FileManager.default.urls(
@@ -20,11 +21,13 @@ struct HNReaderApp: App {
             // file in our own sandbox, there's no sensible degraded mode.
             fatalError("Failed to open HN cache database: \(error)")
         }
+        _aiSettings = State(initialValue: AISettings(client: client))
     }
 
     var body: some Scene {
         WindowGroup {
             StoryListView(client: client)
+                .environment(aiSettings)
         }
     }
 }

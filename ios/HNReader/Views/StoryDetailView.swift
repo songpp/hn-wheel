@@ -3,9 +3,15 @@ import SwiftUI
 
 struct StoryDetailView: View {
     @State private var viewModel: StoryDetailViewModel
+    @State private var summaryViewModel: ThreadSummaryViewModel
+    @State private var showingKeySheet = false
+    // Injected once at the app root (see HNReaderApp) and read here by type.
+    @Environment(AISettings.self) private var aiSettings
 
     init(client: HnClient, storyId: String) {
         _viewModel = State(initialValue: StoryDetailViewModel(client: client, storyId: storyId))
+        _summaryViewModel = State(
+            initialValue: ThreadSummaryViewModel(client: client, storyId: storyId))
     }
 
     var body: some View {
@@ -13,6 +19,12 @@ struct StoryDetailView: View {
             if let story = viewModel.story {
                 StoryHeader(story: story)
             }
+            // Summarizing reads the comments Rust has cached, so wait until
+            // the thread has loaded.
+            ThreadSummaryView(
+                viewModel: summaryViewModel,
+                canSummarize: !viewModel.comments.isEmpty
+            )
             if let errorMessage = viewModel.errorMessage {
                 Text(errorMessage)
                     .foregroundStyle(.secondary)
@@ -28,11 +40,36 @@ struct StoryDetailView: View {
                 ProgressView()
             }
         }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showingKeySheet = true
+                } label: {
+                    Image(systemName: "key")
+                }
+                .accessibilityLabel("Anthropic API key")
+            }
+        }
+        .sheet(isPresented: $showingKeySheet) {
+            APIKeySheet(settings: aiSettings)
+        }
+        // The view model asks for the sheet (missing/rejected key); the
+        // toolbar button opens the same sheet by hand. After saving a key
+        // the user taps Summarize again.
+        .onChange(of: summaryViewModel.needsKey) { _, needsKey in
+            if needsKey {
+                showingKeySheet = true
+                summaryViewModel.needsKey = false
+            }
+        }
         .refreshable {
             await viewModel.refresh()
         }
         .task {
             await viewModel.loadIfNeeded()
+        }
+        .task {
+            await summaryViewModel.loadCached()
         }
     }
 }
@@ -100,10 +137,9 @@ private struct CommentRow: View {
 }
 
 #Preview {
-    NavigationStack {
-        StoryDetailView(
-            client: try! HnClient(dbPath: NSTemporaryDirectory() + "preview.sqlite"),
-            storyId: "1"
-        )
+    let client = try! HnClient(dbPath: NSTemporaryDirectory() + "preview.sqlite")
+    return NavigationStack {
+        StoryDetailView(client: client, storyId: "1")
     }
+    .environment(AISettings(client: client))
 }
