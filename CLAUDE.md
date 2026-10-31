@@ -13,10 +13,11 @@ Xcode tooling, explain the reasoning; when touching Rust, be terse.
 
 ```
 rust-core/          Rust workspace — all logic
-  src/api/          Firebase (official) + Algolia clients
+  src/api/          Firebase (official) + Algolia + Anthropic Messages clients
   src/auth/         Login, session, HTML token extraction
-  src/store/        SQLite cache (rusqlite), pagination
+  src/store/        SQLite cache (rusqlite), pagination, cached AI summaries
   src/model/        Domain types, comment-tree flattening
+  src/summary.rs    Thread-summary prompt building + response parsing (pure)
   src/lib.rs        UniFFI interface — the ONLY public surface
   uniffi-bindgen/   Host-only bindings CLI. Separate crate on purpose:
                     keeps uniffi's `cli` feature out of hn_core's graph
@@ -46,6 +47,7 @@ scripts/build-rust.sh   Cross-compile + generate Swift package
 | Story lists, comment trees | Algolia `hn.algolia.com/api/v1` | One request returns the whole tree; official API needs N+1 |
 | Live scores, comment counts | Firebase `hacker-news.firebaseio.com/v0` | Algolia lags several minutes |
 | Login, vote, reply | HTML scraping `news.ycombinator.com` | **No official write API exists** |
+| Thread summaries (AI) | Anthropic Messages API, raw HTTP via reqwest | No Rust SDK. User-supplied key, Keychain-stored; Rust holds it in memory only |
 
 ### Write path (fragile — isolate it)
 
@@ -103,6 +105,9 @@ changes. Run `xcodebuild build` before committing Swift changes.
 - [x] **2** — Move networking into Rust core, wire up UniFFI build.
 - [x] **3** — Comment trees, SQLite cache, offline reading.
 - [ ] **4** — Login, vote, reply.
+- [ ] **5** — AI features (read-only, independent of 4). Done: thread
+  summaries. Not started: "why it hit the front page" one-liner, interest-tag
+  filter/sort of the home list.
 
 Do not start a milestone before the previous one builds and runs on a
 simulator.
