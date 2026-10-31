@@ -6,7 +6,7 @@ mod summary;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use model::{FlatComment, Position, Story, StoryDetail, ThreadSummary};
+pub use model::{FlatComment, Position, Story, StoryDetail, SummaryModel, ThreadSummary};
 
 uniffi::setup_scaffolding!();
 
@@ -111,14 +111,19 @@ impl HnClient {
         Ok(StoryDetail { story, comments })
     }
 
-    /// `language` is a BCP 47 tag (e.g. "zh-Hant"); it's part of the cache key.
+    /// `language` is a BCP 47 tag (e.g. "zh-Hant"). Language and model are
+    /// both part of the cache key, so each model keeps its own summary.
     pub async fn cached_thread_summary(
         &self,
         story_id: String,
         language: String,
+        model: SummaryModel,
     ) -> Result<Option<ThreadSummary>, HnError> {
         let store = Arc::clone(&self.store);
-        let json = run_blocking(move || store.load_summary_json(&story_id, &language)).await?;
+        let json = run_blocking(move || {
+            store.load_summary_json(&story_id, &language, model.api_id())
+        })
+        .await?;
         Ok(json.and_then(|json| {
             // A row from an older schema is a cache miss, not an error.
             serde_json::from_str(&json)
@@ -134,6 +139,7 @@ impl HnClient {
         &self,
         story_id: String,
         language: String,
+        model: SummaryModel,
     ) -> Result<ThreadSummary, HnError> {
         let api_key = self.api_key().ok_or(HnError::NoApiKey)?;
 
@@ -155,20 +161,23 @@ impl HnClient {
         let text = api::anthropic::complete_json(
             &self.http,
             &api_key,
+            model,
             &prompt.system,
             &prompt.user,
             summary::schema(),
         )
         .await?;
-        let result = summary::parse_summary(&text, &prompt, now_unix())?;
+        let result = summary::parse_summary(&text, &prompt, model, now_unix())?;
 
         let json =
             serde_json::to_string(&result).map_err(|err| HnError::Decode(err.to_string()))?;
         let store = Arc::clone(&self.store);
         // The call is already paid for; failing to cache it shouldn't throw
         // the result away.
-        if let Err(err) =
-            run_blocking(move || store.save_summary_json(&story_id, &language, &json)).await
+        if let Err(err) = run_blocking(move || {
+            store.save_summary_json(&story_id, &language, model.api_id(), &json)
+        })
+        .await
         {
             tracing::warn!("couldn't cache thread summary: {err}");
         }

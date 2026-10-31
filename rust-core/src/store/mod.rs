@@ -46,12 +46,16 @@ impl Store {
                 PRIMARY KEY (story_id, position)
             );
             -- Summaries cost money to regenerate, so they're cached per
-            -- (story, language). `json` is a serialized ThreadSummary.
-            CREATE TABLE IF NOT EXISTS thread_summaries (
+            -- (story, language, model): one row per model keeps models
+            -- comparable side by side. `json` is a serialized ThreadSummary.
+            -- The old (story, language) table is only a cache; drop it.
+            DROP TABLE IF EXISTS thread_summaries;
+            CREATE TABLE IF NOT EXISTS thread_summaries_by_model (
                 story_id TEXT NOT NULL,
                 language TEXT NOT NULL,
+                model TEXT NOT NULL,
                 json TEXT NOT NULL,
-                PRIMARY KEY (story_id, language)
+                PRIMARY KEY (story_id, language, model)
             );",
         )?;
         Ok(Self(Mutex::new(conn)))
@@ -184,11 +188,13 @@ impl Store {
         &self,
         story_id: &str,
         language: &str,
+        model: &str,
     ) -> rusqlite::Result<Option<String>> {
         self.conn()
             .query_row(
-                "SELECT json FROM thread_summaries WHERE story_id = ?1 AND language = ?2",
-                params![story_id, language],
+                "SELECT json FROM thread_summaries_by_model
+                 WHERE story_id = ?1 AND language = ?2 AND model = ?3",
+                params![story_id, language, model],
                 |row| row.get(0),
             )
             .optional()
@@ -198,12 +204,14 @@ impl Store {
         &self,
         story_id: &str,
         language: &str,
+        model: &str,
         json: &str,
     ) -> rusqlite::Result<()> {
         self.conn().execute(
-            "INSERT INTO thread_summaries (story_id, language, json) VALUES (?1, ?2, ?3)
-             ON CONFLICT(story_id, language) DO UPDATE SET json = excluded.json",
-            params![story_id, language, json],
+            "INSERT INTO thread_summaries_by_model (story_id, language, model, json)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(story_id, language, model) DO UPDATE SET json = excluded.json",
+            params![story_id, language, model, json],
         )?;
         Ok(())
     }
@@ -301,17 +309,22 @@ mod tests {
     }
 
     #[test]
-    fn summaries_are_keyed_by_story_and_language() {
+    fn summaries_are_keyed_by_story_language_and_model() {
         let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+        let load = |lang, model| store.load_summary_json("1", lang, model).unwrap();
 
-        assert!(store.load_summary_json("1", "en").unwrap().is_none());
+        assert!(load("en", "opus").is_none());
 
-        store.save_summary_json("1", "en", "{\"v\":1}").unwrap();
-        store.save_summary_json("1", "zh-Hant", "{\"v\":2}").unwrap();
-        assert_eq!(store.load_summary_json("1", "en").unwrap().unwrap(), "{\"v\":1}");
-        assert_eq!(store.load_summary_json("1", "zh-Hant").unwrap().unwrap(), "{\"v\":2}");
+        store.save_summary_json("1", "en", "opus", "{\"v\":1}").unwrap();
+        store.save_summary_json("1", "zh-Hant", "opus", "{\"v\":2}").unwrap();
+        store.save_summary_json("1", "en", "haiku", "{\"v\":3}").unwrap();
+        assert_eq!(load("en", "opus").unwrap(), "{\"v\":1}");
+        assert_eq!(load("zh-Hant", "opus").unwrap(), "{\"v\":2}");
+        assert_eq!(load("en", "haiku").unwrap(), "{\"v\":3}");
 
-        store.save_summary_json("1", "en", "{\"v\":3}").unwrap();
-        assert_eq!(store.load_summary_json("1", "en").unwrap().unwrap(), "{\"v\":3}");
+        // Regenerating replaces only that model's row.
+        store.save_summary_json("1", "en", "opus", "{\"v\":4}").unwrap();
+        assert_eq!(load("en", "opus").unwrap(), "{\"v\":4}");
+        assert_eq!(load("en", "haiku").unwrap(), "{\"v\":3}");
     }
 }

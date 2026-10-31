@@ -10,13 +10,13 @@ use reqwest::header::HeaderValue;
 use serde_json::{Value, json};
 
 use crate::HnError;
+use crate::model::SummaryModel;
 
 const ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2026-10-21";
 /// Gates `fallbacks: "default"`: a request the safety classifiers decline is
 /// re-run server-side on Anthropic's recommended substitute model.
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
-const MODEL: &str = "claude-opus-5-5";
 /// Thinking tokens count against `max_tokens`, so this is far above the size
 /// of the JSON we expect back.
 const MAX_TOKENS: u32 = 16_000;
@@ -27,6 +27,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 pub(crate) async fn complete_json(
     client: &reqwest::Client,
     api_key: &str,
+    model: SummaryModel,
     system: &str,
     user: &str,
     schema: Value,
@@ -36,13 +37,18 @@ pub(crate) async fn complete_json(
     // Keeps the key out of reqwest's Debug output and any HTTP tracing.
     key.set_sensitive(true);
 
-    let response = client
+    let mut request = client
         .post(ENDPOINT)
         .header("x-api-key", key)
         .header("anthropic-version", API_VERSION)
-        .header("anthropic-beta", FALLBACK_BETA)
         .timeout(REQUEST_TIMEOUT)
-        .json(&build_request(system, user, schema))
+        .json(&build_request(model, system, user, schema));
+    // The beta header and the `fallbacks` body field travel together; the
+    // API rejects either one without the other.
+    if model.supports_server_fallback() {
+        request = request.header("anthropic-beta", FALLBACK_BETA);
+    }
+    let response = request
         .send()
         .await
         .map_err(|err| HnError::Network(err.to_string()))?;
@@ -62,20 +68,24 @@ pub(crate) async fn complete_json(
     extract_text(&body)
 }
 
-fn build_request(system: &str, user: &str, schema: Value) -> Value {
-    json!({
-        "model": MODEL,
+fn build_request(model: SummaryModel, system: &str, user: &str, schema: Value) -> Value {
+    let mut request = json!({
+        "model": model.api_id(),
         "max_tokens": MAX_TOKENS,
-        "fallbacks": "default",
-        // Opus 5.5 always thinks; effort is the only dial, and its default
-        // is `medium`. Pinned so a default change can't shift cost silently.
+        // These models think by default and effort is the only dial. Their
+        // defaults differ (Sonnet 5.5 is `high`, the others `medium`), so it
+        // is pinned: a model comparison should vary the model, not the effort.
         "output_config": {
             "effort": "medium",
             "format": { "type": "json_schema", "schema": schema },
         },
         "system": system,
         "messages": [{ "role": "user", "content": user }],
-    })
+    });
+    if model.supports_server_fallback() {
+        request["fallbacks"] = json!("default");
+    }
+    request
 }
 
 fn extract_text(body: &Value) -> Result<String, HnError> {
@@ -113,7 +123,7 @@ mod tests {
     #[test]
     fn request_carries_schema_effort_and_fallbacks() {
         let schema = json!({ "type": "object" });
-        let req = build_request("sys", "usr", schema.clone());
+        let req = build_request(SummaryModel::Opus55, "sys", "usr", schema.clone());
 
         assert_eq!(req["model"], "claude-opus-5-5");
         assert_eq!(req["fallbacks"], "default");
@@ -126,6 +136,29 @@ mod tests {
         // Removed on this model family; sending either is a 400.
         assert!(req.get("temperature").is_none());
         assert!(req.get("thinking").is_none());
+    }
+
+    #[test]
+    fn each_model_maps_to_its_api_id() {
+        for (model, id) in [
+            (SummaryModel::Fable51, "claude-fable-5-1"),
+            (SummaryModel::Opus55, "claude-opus-5-5"),
+            (SummaryModel::Sonnet55, "claude-sonnet-5-5"),
+            (SummaryModel::Haiku55, "claude-haiku-5-5"),
+        ] {
+            assert_eq!(build_request(model, "s", "u", json!({}))["model"], id);
+        }
+    }
+
+    #[test]
+    fn haiku_requests_omit_fallbacks() {
+        let haiku = build_request(SummaryModel::Haiku55, "s", "u", json!({}));
+        assert!(haiku.get("fallbacks").is_none());
+
+        for model in [SummaryModel::Fable51, SummaryModel::Opus55, SummaryModel::Sonnet55] {
+            let req = build_request(model, "s", "u", json!({}));
+            assert_eq!(req["fallbacks"], "default", "{model:?}");
+        }
     }
 
     #[test]

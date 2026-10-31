@@ -26,6 +26,36 @@ pub struct StoryDetail {
     pub comments: Vec<FlatComment>,
 }
 
+/// Models the summary feature can run on. A closed enum rather than a free
+/// string so a typo can't reach the API and the UI can list the choices.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Enum,
+)]
+pub enum SummaryModel {
+    Fable51,
+    Opus55,
+    Sonnet55,
+    Haiku55,
+}
+
+impl SummaryModel {
+    pub(crate) fn api_id(self) -> &'static str {
+        match self {
+            Self::Fable51 => "claude-fable-5-1",
+            Self::Opus55 => "claude-opus-5-5",
+            Self::Sonnet55 => "claude-sonnet-5-5",
+            Self::Haiku55 => "claude-haiku-5-5",
+        }
+    }
+
+    /// Whether the request may carry `fallbacks: "default"` (re-run a
+    /// classifier-declined request on another model server-side). Haiku 5.5
+    /// has no server-side refusal fallback, so it must be left out.
+    pub(crate) fn supports_server_fallback(self) -> bool {
+        !matches!(self, Self::Haiku55)
+    }
+}
+
 /// One stance taken in a discussion. Serde derives because the whole
 /// `ThreadSummary` is cached as JSON.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, uniffi::Record)]
@@ -46,6 +76,9 @@ pub struct ThreadSummary {
     pub comments_included: u32,
     pub comments_total: u32,
     pub generated_at: i64,
+    /// Which model wrote it, so a cached summary is never mistaken for
+    /// another model's when comparing.
+    pub model: SummaryModel,
 }
 
 /// Internal only — never crosses the FFI boundary. `api::algolia` builds

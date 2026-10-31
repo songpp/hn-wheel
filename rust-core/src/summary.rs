@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::HnError;
-use crate::model::{FlatComment, Position, Story, ThreadSummary};
+use crate::model::{FlatComment, Position, Story, SummaryModel, ThreadSummary};
 
 /// ~50K tokens. Opus 5.5 would take far more, but a summary of a 2,000
 /// comment thread isn't worth an order of magnitude more per tap.
@@ -119,6 +119,7 @@ struct Payload {
 pub(crate) fn parse_summary(
     json_text: &str,
     prompt: &Prompt,
+    model: SummaryModel,
     generated_at: i64,
 ) -> Result<ThreadSummary, HnError> {
     let payload: Payload =
@@ -130,6 +131,7 @@ pub(crate) fn parse_summary(
         comments_included: prompt.comments_included,
         comments_total: prompt.comments_total,
         generated_at,
+        model,
     })
 }
 
@@ -291,7 +293,8 @@ mod tests {
             "objections": ["x"]
         }"#;
 
-        let summary = parse_summary(json, &prompt, 42).unwrap();
+        let summary = parse_summary(json, &prompt, SummaryModel::Sonnet55, 42).unwrap();
+        assert_eq!(summary.model, SummaryModel::Sonnet55);
         assert_eq!(summary.positions[0].authors, vec!["user1"]);
         assert_eq!(summary.objections, vec!["x"]);
         assert_eq!((summary.comments_included, summary.comments_total), (1, 1));
@@ -302,7 +305,7 @@ mod tests {
     fn malformed_model_output_is_a_decode_error() {
         let prompt = build_prompt(&story(), &[comment("1", 0, "hi")], "en").unwrap();
         assert!(matches!(
-            parse_summary("not json", &prompt, 0),
+            parse_summary("not json", &prompt, SummaryModel::Opus55, 0),
             Err(HnError::Decode(_))
         ));
     }
