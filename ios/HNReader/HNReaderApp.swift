@@ -21,13 +21,14 @@ struct HNReaderApp: App {
             // file in our own sandbox, there's no sensible degraded mode.
             fatalError("Failed to open HN cache database: \(error)")
         }
-        _aiSettings = State(initialValue: AISettings(client: client))
-    }
+        _aiSettings = State(initialValue: AISettings(client: client))    }
 
     var body: some Scene {
         WindowGroup {
             StoryListView(client: client)
                 .environment(aiSettings)
+                // Tints back buttons, toolbar icons and links in one place.
+                .tint(Theme.accent)
         }
     }
 }

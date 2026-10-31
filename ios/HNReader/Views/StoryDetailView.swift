@@ -18,6 +18,8 @@ struct StoryDetailView: View {
         List {
             if let story = viewModel.story {
                 StoryHeader(story: story)
+                    .listRowBackground(Theme.paper)
+                    .listRowSeparator(.hidden)
             }
             // Summarizing reads the comments Rust has cached, so wait until
             // the thread has loaded.
@@ -25,14 +27,21 @@ struct StoryDetailView: View {
                 viewModel: summaryViewModel,
                 canSummarize: !viewModel.comments.isEmpty
             )
+            .listRowBackground(Theme.paper)
+            .listRowSeparator(.hidden)
             if let errorMessage = viewModel.errorMessage {
                 Text(errorMessage)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.muted)
+                    .paperRow()
             }
             ForEach(viewModel.comments, id: \.id) { comment in
                 CommentRow(comment: comment)
+                    .paperRow()
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Theme.paper)
         .navigationTitle("Comments")
         .navigationBarTitleDisplayMode(.inline)
         .overlay {
@@ -78,19 +87,19 @@ private struct StoryHeader: View {
     let story: Story
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(story.title)
-                .font(.headline)
-            if let url = story.url {
-                Text(url)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 10) {
+            if let domain = story.domain {
+                Text(domain.uppercased())
+                    .font(.caption2)
+                    .tracking(0.6)
+                    .foregroundStyle(Theme.muted)
             }
-            Text("\(story.points) points by \(story.author) · \(story.numComments) comments")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(story.title)
+                .font(Theme.serif(.title))
+                .foregroundStyle(Theme.ink)
+            StoryStats(story: story)
         }
+        .padding(.vertical, 6)
     }
 }
 
@@ -101,17 +110,30 @@ private struct CommentRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(comment.author ?? "[deleted]")
-                    .font(.caption.bold())
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.ink)
                 Text(relativeTime(comment.createdAt))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.muted)
             }
             if let text = comment.text {
                 Text(markdown(text))
                     .font(.body)
+                    .foregroundStyle(Theme.inkSecondary)
             }
         }
-        .padding(.leading, CGFloat(comment.depth) * 12)
+        // Replies get a thin vertical rule plus room for it; top-level
+        // comments stay flush with the header. Order matters: the overlay is
+        // added before the outer indent, so the rule moves right with depth.
+        .padding(.leading, comment.depth > 0 ? 12 : 0)
+        .overlay(alignment: .leading) {
+            if comment.depth > 0 {
+                Rectangle().fill(Theme.rail).frame(width: 2)
+            }
+        }
+        // `depth` is UInt32: subtracting before clamping would trap at 0.
+        .padding(.leading, CGFloat(max(comment.depth, 1) - 1) * 14)
+        .padding(.vertical, 4)
     }
 
     private func relativeTime(_ createdAt: Int64) -> String {

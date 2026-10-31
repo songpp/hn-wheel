@@ -6,9 +6,28 @@ struct ThreadSummaryView: View {
     let viewModel: ThreadSummaryViewModel
     let canSummarize: Bool
 
+    // With nothing to show, emit no row at all rather than an empty card.
+    private var hasContent: Bool {
+        viewModel.summary != nil || viewModel.errorMessage != nil
+            || viewModel.isLoading || canSummarize
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        if hasContent {
+            card
+        }
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Before a summary exists the card is just the Summarize button,
+            // which already carries the sparkles icon.
             if let summary = viewModel.summary {
+                Label("Thread summary", systemImage: "sparkles")
+                    .font(.caption2.weight(.semibold))
+                    .textCase(.uppercase)
+                    .tracking(0.8)
+                    .foregroundStyle(Theme.accent)
                 SummaryContent(summary: summary)
             }
             if let errorMessage = viewModel.errorMessage {
@@ -20,7 +39,7 @@ struct ThreadSummaryView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                     Text("Summarizing…")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.muted)
                 }
             } else if canSummarize {
                 // Rows in a List are one big tap target by default; .borderless
@@ -36,6 +55,10 @@ struct ThreadSummaryView: View {
                 .buttonStyle(.borderless)
             }
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.hairline, lineWidth: 1))
     }
 }
 
@@ -43,37 +66,47 @@ private struct SummaryContent: View {
     let summary: ThreadSummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             Text(summary.overview)
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(Theme.ink)
 
             ForEach(Array(summary.positions.enumerated()), id: \.offset) { _, position in
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(position.label)
-                        .font(.subheadline.bold())
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.ink)
                     Text(position.summary)
                         .font(.subheadline)
+                        .foregroundStyle(Theme.inkSecondary)
                     if !position.authors.isEmpty {
                         Text(position.authors.joined(separator: ", "))
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.muted)
                     }
+                }
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(Theme.hot).frame(width: 2)
                 }
             }
 
             if !summary.objections.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Main objections")
-                        .font(.subheadline.bold())
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.ink)
                     ForEach(Array(summary.objections.enumerated()), id: \.offset) { _, objection in
-                        Text("• \(objection)")
+                        Text("– \(objection)")
                             .font(.subheadline)
+                            .foregroundStyle(Theme.inkSecondary)
                     }
                 }
             }
 
             Text(coverage)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.muted)
         }
     }
 
