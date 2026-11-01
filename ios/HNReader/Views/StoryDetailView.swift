@@ -43,6 +43,9 @@ struct StoryDetailView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Theme.paper)
+        // Reaches every Text inside the list: title, summary card, comments.
+        // Links in comments stay tappable.
+        .textSelection(.enabled)
         .navigationTitle("Comments")
         .navigationBarTitleDisplayMode(.inline)
         .overlay {
@@ -92,10 +95,7 @@ private struct StoryHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let domain = story.domain {
-                Text(domain.uppercased())
-                    .font(.caption2)
-                    .tracking(0.6)
-                    .foregroundStyle(Theme.muted)
+                domainLabel(domain)
             }
             Text(story.title)
                 .font(Theme.serif(.title))
@@ -103,6 +103,30 @@ private struct StoryHeader: View {
             StoryStats(story: story)
         }
         .padding(.vertical, 6)
+    }
+
+    // A `Link` view would work too, but inside a List row a lone tappable
+    // view tends to claim the whole row, so tapping the title would leave
+    // the app. A link run inside Text is only tappable on its own glyphs and
+    // opens through the same default `openURL` path as comment links.
+    @ViewBuilder
+    private func domainLabel(_ domain: String) -> some View {
+        if let url = story.articleURL {
+            Text(linked(domain.uppercased() + " ↗", to: url))
+                .font(.caption2)
+                .tracking(0.6)
+        } else {
+            Text(domain.uppercased())
+                .font(.caption2)
+                .tracking(0.6)
+                .foregroundStyle(Theme.muted)
+        }
+    }
+
+    private func linked(_ string: String, to url: URL) -> AttributedString {
+        var text = AttributedString(string)
+        text.link = url
+        return text
     }
 }
 

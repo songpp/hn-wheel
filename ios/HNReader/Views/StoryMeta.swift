@@ -8,6 +8,16 @@ extension Story {
         guard let url, let host = URL(string: url)?.host else { return nil }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
+
+    /// The article itself, for opening in the browser. Only http(s): the
+    /// string comes from a third party, and a `tel:` or custom-scheme URL
+    /// shouldn't be one tap away.
+    var articleURL: URL? {
+        guard let url, let parsed = URL(string: url),
+            let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        else { return nil }
+        return parsed
+    }
 }
 
 /// "▲ 412  💬 187  by kestrel" line shared by the list row and the detail header.
