@@ -1,9 +1,11 @@
 use crate::model::CommentNode;
+use crate::ranking::Candidate;
 use crate::{HnError, model::Story};
 
 const SEARCH_ENDPOINT: &str = "https://hn.algolia.com/api/v1/search";
 const ITEMS_ENDPOINT: &str = "https://hn.algolia.com/api/v1/items";
-const HITS_PER_PAGE: u32 = 20;
+/// Algolia caps any query at 1000 reachable hits; this is that cap.
+const MAX_HITS: u32 = 1000;
 
 #[derive(serde::Deserialize)]
 struct AlgoliaResponse {
@@ -19,18 +21,25 @@ struct AlgoliaHit {
     author: Option<String>,
     points: Option<i32>,
     num_comments: Option<i32>,
+    created_at_i: Option<i64>,
 }
 
-pub(crate) async fn fetch_top_stories(
+/// One request for the highest-scoring stories created after `since`
+/// (`/search` with no query orders by points). The caller re-ranks them.
+pub(crate) async fn fetch_story_candidates(
     client: &reqwest::Client,
-    page: u32,
-) -> Result<Vec<Story>, HnError> {
+    since: i64,
+) -> Result<Vec<Candidate>, HnError> {
     let response = client
         .get(SEARCH_ENDPOINT)
         .query(&[
-            ("tags", "front_page"),
-            ("page", &page.to_string()),
-            ("hitsPerPage", &HITS_PER_PAGE.to_string()),
+            ("tags", "story"),
+            ("numericFilters", &format!("created_at_i>{since}")),
+            ("hitsPerPage", &MAX_HITS.to_string()),
+            (
+                "attributesToRetrieve",
+                "objectID,title,url,author,points,num_comments,created_at_i",
+            ),
         ])
         .send()
         .await
@@ -48,19 +57,23 @@ pub(crate) async fn fetch_top_stories(
         .await
         .map_err(|err| HnError::Decode(err.to_string()))?;
 
-    Ok(hits_to_stories(body.hits))
+    Ok(hits_to_candidates(body.hits))
 }
 
-fn hits_to_stories(hits: Vec<AlgoliaHit>) -> Vec<Story> {
+/// Hits without a title or timestamp can't be shown or ranked, so they're dropped.
+fn hits_to_candidates(hits: Vec<AlgoliaHit>) -> Vec<Candidate> {
     hits.into_iter()
         .filter_map(|hit| {
-            Some(Story {
-                id: hit.object_id,
-                title: hit.title?,
-                url: hit.url,
-                author: hit.author.unwrap_or_default(),
-                points: hit.points.unwrap_or(0),
-                num_comments: hit.num_comments.unwrap_or(0),
+            Some(Candidate {
+                story: Story {
+                    id: hit.object_id,
+                    title: hit.title?,
+                    url: hit.url,
+                    author: hit.author.unwrap_or_default(),
+                    points: hit.points.unwrap_or(0),
+                    num_comments: hit.num_comments.unwrap_or(0),
+                },
+                created_at: hit.created_at_i?,
             })
         })
         .collect()
@@ -270,7 +283,10 @@ fn decode_one_entity(entity: &str) -> Option<char> {
         "quot" => Some('"'),
         "apos" => Some('\''),
         _ => {
-            if let Some(hex) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+            if let Some(hex) = entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+            {
                 u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
             } else {
                 entity
@@ -288,26 +304,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drops_hits_without_a_title_and_defaults_missing_fields() {
+    fn drops_hits_without_a_title_or_timestamp_and_defaults_missing_fields() {
         let response: AlgoliaResponse = serde_json::from_str(
             r#"{
                 "hits": [
-                    {"objectID": "1", "title": "Show HN: thing", "url": "https://example.com", "author": "alice", "points": 42, "num_comments": 7},
-                    {"objectID": "2", "title": null, "url": null, "author": "bob", "points": 1, "num_comments": 0},
-                    {"objectID": "3", "title": "no metadata"}
+                    {"objectID": "1", "title": "Show HN: thing", "url": "https://example.com", "author": "alice", "points": 42, "num_comments": 7, "created_at_i": 1000},
+                    {"objectID": "2", "title": null, "url": null, "author": "bob", "points": 1, "num_comments": 0, "created_at_i": 1000},
+                    {"objectID": "3", "title": "no metadata", "created_at_i": 2000},
+                    {"objectID": "4", "title": "no timestamp"}
                 ]
             }"#,
         )
         .unwrap();
 
-        let stories = hits_to_stories(response.hits);
+        let candidates = hits_to_candidates(response.hits);
 
-        assert_eq!(stories.len(), 2);
-        assert_eq!(stories[0].id, "1");
-        assert_eq!(stories[0].url.as_deref(), Some("https://example.com"));
-        assert_eq!(stories[1].id, "3");
-        assert_eq!(stories[1].author, "");
-        assert_eq!(stories[1].points, 0);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].story.id, "1");
+        assert_eq!(
+            candidates[0].story.url.as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(candidates[0].created_at, 1000);
+        assert_eq!(candidates[1].story.id, "3");
+        assert_eq!(candidates[1].story.author, "");
+        assert_eq!(candidates[1].story.points, 0);
     }
 
     #[test]

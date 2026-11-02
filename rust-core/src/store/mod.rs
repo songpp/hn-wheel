@@ -65,7 +65,9 @@ impl Store {
     /// panicked-while-locked bug elsewhere shouldn't take down the whole
     /// process across the FFI boundary.
     fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub(crate) fn load_story_page(&self, page: u32) -> rusqlite::Result<Vec<Story>> {
@@ -77,21 +79,25 @@ impl Store {
         stmt.query_map(params![page], story_from_row)?.collect()
     }
 
-    pub(crate) fn save_story_page(&self, page: u32, stories: &[Story]) -> rusqlite::Result<()> {
+    /// Replaces the whole cached ranking in one transaction, slicing it into
+    /// pages of `page_size`. Pages after the first are cut from this same
+    /// snapshot, so they can never overlap or skip as the live ranking moves.
+    pub(crate) fn save_ranked_stories(
+        &self,
+        stories: &[Story],
+        page_size: usize,
+    ) -> rusqlite::Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM story_page_items WHERE page = ?1",
-            params![page],
-        )?;
-        for (rank, story) in stories.iter().enumerate() {
+        tx.execute("DELETE FROM story_page_items", [])?;
+        for (index, story) in stories.iter().enumerate() {
             tx.execute(
                 "INSERT INTO story_page_items
                     (page, rank, id, title, url, author, points, num_comments)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
-                    page,
-                    rank as i64,
+                    (index / page_size) as i64,
+                    (index % page_size) as i64,
                     story.id,
                     story.title,
                     story.url,
@@ -254,29 +260,38 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_a_story_page() {
+    fn slices_a_ranked_list_into_pages() {
         let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
 
-        let stories = vec![story("1"), story("2")];
-        store.save_story_page(0, &stories).unwrap();
+        let stories: Vec<Story> = ["1", "2", "3", "4", "5"].map(story).into();
+        store.save_ranked_stories(&stories, 2).unwrap();
 
-        let loaded = store.load_story_page(0).unwrap();
-        assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded[0].id, "1");
-        assert_eq!(loaded[1].id, "2");
-        assert!(store.load_story_page(1).unwrap().is_empty());
+        let ids = |page| -> Vec<String> {
+            store
+                .load_story_page(page)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(ids(0), ["1", "2"]);
+        assert_eq!(ids(1), ["3", "4"]);
+        assert_eq!(ids(2), ["5"]);
+        assert!(ids(3).is_empty());
     }
 
     #[test]
-    fn refreshing_a_page_replaces_its_contents() {
+    fn saving_a_new_ranking_replaces_every_page() {
         let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
 
-        store.save_story_page(0, &[story("1"), story("2")]).unwrap();
-        store.save_story_page(0, &[story("3")]).unwrap();
+        store
+            .save_ranked_stories(&[story("1"), story("2"), story("3")], 2)
+            .unwrap();
+        store.save_ranked_stories(&[story("9")], 2).unwrap();
 
-        let loaded = store.load_story_page(0).unwrap();
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].id, "3");
+        assert_eq!(store.load_story_page(0).unwrap().len(), 1);
+        assert_eq!(store.load_story_page(0).unwrap()[0].id, "9");
+        assert!(store.load_story_page(1).unwrap().is_empty());
     }
 
     #[test]
@@ -315,15 +330,23 @@ mod tests {
 
         assert!(load("en", "opus").is_none());
 
-        store.save_summary_json("1", "en", "opus", "{\"v\":1}").unwrap();
-        store.save_summary_json("1", "zh-Hant", "opus", "{\"v\":2}").unwrap();
-        store.save_summary_json("1", "en", "haiku", "{\"v\":3}").unwrap();
+        store
+            .save_summary_json("1", "en", "opus", "{\"v\":1}")
+            .unwrap();
+        store
+            .save_summary_json("1", "zh-Hant", "opus", "{\"v\":2}")
+            .unwrap();
+        store
+            .save_summary_json("1", "en", "haiku", "{\"v\":3}")
+            .unwrap();
         assert_eq!(load("en", "opus").unwrap(), "{\"v\":1}");
         assert_eq!(load("zh-Hant", "opus").unwrap(), "{\"v\":2}");
         assert_eq!(load("en", "haiku").unwrap(), "{\"v\":3}");
 
         // Regenerating replaces only that model's row.
-        store.save_summary_json("1", "en", "opus", "{\"v\":4}").unwrap();
+        store
+            .save_summary_json("1", "en", "opus", "{\"v\":4}")
+            .unwrap();
         assert_eq!(load("en", "opus").unwrap(), "{\"v\":4}");
         assert_eq!(load("en", "haiku").unwrap(), "{\"v\":3}");
     }

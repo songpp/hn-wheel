@@ -1,5 +1,6 @@
 mod api;
 mod model;
+mod ranking;
 mod store;
 mod summary;
 
@@ -72,14 +73,30 @@ impl HnClient {
         run_blocking(move || store.load_story_page(page)).await
     }
 
+    /// Page 0 fetches recent stories, ranks them (see `ranking`) and replaces
+    /// the whole cached ranking. Later pages are slices of that snapshot and
+    /// never hit the network, so paging stays consistent; pull-to-refresh
+    /// (page 0) is what moves the ranking.
     pub async fn refresh_top_stories(&self, page: u32) -> Result<Vec<Story>, HnError> {
-        let stories = api::algolia::fetch_top_stories(&self.http, page).await?;
+        if page > 0 {
+            return self.cached_top_stories(page).await;
+        }
+
+        let now = now_unix();
+        let candidates =
+            api::algolia::fetch_story_candidates(&self.http, now - ranking::CANDIDATE_WINDOW_SECS)
+                .await?;
+        let ranked = ranking::rank(candidates, now);
+        if ranked.is_empty() {
+            // Don't let an empty response wipe a good offline cache.
+            return Err(HnError::Network("no stories returned".to_owned()));
+        }
 
         let store = Arc::clone(&self.store);
-        let to_save = stories.clone();
-        run_blocking(move || store.save_story_page(page, &to_save)).await?;
+        let to_save = ranked.clone();
+        run_blocking(move || store.save_ranked_stories(&to_save, ranking::PAGE_SIZE)).await?;
 
-        Ok(stories)
+        Ok(ranked.into_iter().take(ranking::PAGE_SIZE).collect())
     }
 
     pub async fn cached_story_detail(&self, id: String) -> Result<Option<StoryDetail>, HnError> {
@@ -120,10 +137,9 @@ impl HnClient {
         model: SummaryModel,
     ) -> Result<Option<ThreadSummary>, HnError> {
         let store = Arc::clone(&self.store);
-        let json = run_blocking(move || {
-            store.load_summary_json(&story_id, &language, model.api_id())
-        })
-        .await?;
+        let json =
+            run_blocking(move || store.load_summary_json(&story_id, &language, model.api_id()))
+                .await?;
         Ok(json.and_then(|json| {
             // A row from an older schema is a cache miss, not an error.
             serde_json::from_str(&json)
