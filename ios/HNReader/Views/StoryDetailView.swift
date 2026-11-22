@@ -58,6 +58,7 @@ struct StoryDetailView: View {
         .textSelection(.enabled)
         .navigationTitle("Comments")
         .navigationBarTitleDisplayMode(.inline)
+        .hidesNavBarOnScroll()
         .overlay {
             if viewModel.isLoading && viewModel.story == nil {
                 ProgressView()
