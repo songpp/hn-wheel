@@ -1,10 +1,20 @@
 import RustCore
 import SwiftUI
+import UIKit
+
+/// iOS gives no feedback when text lands on the pasteboard, so a copy raises
+/// one of these. The `id` makes two copies of the same text distinct values,
+/// which restarts the dismiss timer and fires the haptic again.
+private struct CopyToast: Equatable {
+    let id = UUID()
+    let text: String
+}
 
 struct StoryDetailView: View {
     @State private var viewModel: StoryDetailViewModel
     @State private var summaryViewModel: ThreadSummaryViewModel
     @State private var showingKeySheet = false
+    @State private var copyToast: CopyToast?
     // Injected once at the app root (see HNReaderApp) and read here by type.
     @Environment(AISettings.self) private var aiSettings
 
@@ -53,14 +63,51 @@ struct StoryDetailView: View {
                 ProgressView()
             }
         }
+        .overlay(alignment: .bottom) {
+            if let copyToast {
+                Text(copyToast.text)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.paper)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Theme.ink, in: Capsule())
+                    .padding(.bottom, 24)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.default, value: copyToast)
+        .sensoryFeedback(trigger: copyToast) { _, new in new == nil ? nil : .success }
+        // `id:` restarts (and cancels the old) timer on every new toast.
+        .task(id: copyToast) {
+            guard copyToast != nil else { return }
+            try? await Task.sleep(for: .seconds(1.6))
+            copyToast = nil
+        }
         .toolbar {
+            // One menu, always present: the API key entry must work before
+            // the story has loaded, while the copy items need the story.
             ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showingKeySheet = true
+                Menu {
+                    if let story = viewModel.story {
+                        if let url = story.hnURL {
+                            Button("Copy HN link", systemImage: "doc.on.doc") {
+                                copy(url, toast: "HN link copied")
+                            }
+                        }
+                        if let url = story.articleURL {
+                            Button("Copy article link", systemImage: "link") {
+                                copy(url, toast: "Article link copied")
+                            }
+                        }
+                        Divider()
+                    }
+                    Button("Anthropic API key…", systemImage: "key") {
+                        showingKeySheet = true
+                    }
                 } label: {
-                    Image(systemName: "key")
+                    Image(systemName: "ellipsis")
                 }
-                .accessibilityLabel("Anthropic API key")
+                .accessibilityLabel("More")
             }
         }
         .sheet(isPresented: $showingKeySheet) {
@@ -87,46 +134,57 @@ struct StoryDetailView: View {
             await summaryViewModel.loadCached(model: aiSettings.model)
         }
     }
+
+    private func copy(_ url: URL, toast text: String) {
+        UIPasteboard.general.string = url.absoluteString
+        copyToast = CopyToast(text: text)
+        AccessibilityNotification.Announcement(text).post()
+    }
 }
 
 private struct StoryHeader: View {
     let story: Story
+    // Same default-browser hand-off that comment links use.
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let domain = story.domain {
-                domainLabel(domain)
+            if let url = story.articleURL {
+                // Domain and title are one button, so the tap target is the
+                // whole block rather than 11pt of link glyphs. `.plain` keeps
+                // the List from stretching the button over the entire row
+                // (which would swallow the stats line too).
+                Button {
+                    openURL(url)
+                } label: {
+                    titleBlock(opensArticle: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the article in the browser")
+                .accessibilityAddTraits(.isLink)
+            } else {
+                titleBlock(opensArticle: false)
             }
-            Text(story.title)
-                .font(Theme.serif(.title))
-                .foregroundStyle(Theme.ink)
             StoryStats(story: story)
         }
         .padding(.vertical, 6)
     }
 
-    // A `Link` view would work too, but inside a List row a lone tappable
-    // view tends to claim the whole row, so tapping the title would leave
-    // the app. A link run inside Text is only tappable on its own glyphs and
-    // opens through the same default `openURL` path as comment links.
-    @ViewBuilder
-    private func domainLabel(_ domain: String) -> some View {
-        if let url = story.articleURL {
-            Text(linked(domain.uppercased() + " ↗", to: url))
-                .font(.caption2)
-                .tracking(0.6)
-        } else {
-            Text(domain.uppercased())
-                .font(.caption2)
-                .tracking(0.6)
-                .foregroundStyle(Theme.muted)
+    private func titleBlock(opensArticle: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let domain = story.domain {
+                // The arrow in accent color is the only hint the block is tappable.
+                Text(domain.uppercased() + (opensArticle ? " ↗" : ""))
+                    .font(.caption2)
+                    .tracking(0.6)
+                    .foregroundStyle(opensArticle ? Theme.accent : Theme.muted)
+            }
+            Text(story.title)
+                .font(Theme.serif(.title))
+                .foregroundStyle(Theme.ink)
         }
-    }
-
-    private func linked(_ string: String, to url: URL) -> AttributedString {
-        var text = AttributedString(string)
-        text.link = url
-        return text
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 

@@ -18,6 +18,13 @@ extension Story {
         else { return nil }
         return parsed
     }
+
+    /// The story's own discussion page on Hacker News, the link people share.
+    var hnURL: URL? {
+        var components = URLComponents(string: "https://news.ycombinator.com/item")
+        components?.queryItems = [URLQueryItem(name: "id", value: id)]
+        return components?.url
+    }
 }
 
 /// "▲ 412  💬 187  by kestrel" line shared by the list row and the detail header.
