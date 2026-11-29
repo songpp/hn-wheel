@@ -108,6 +108,12 @@ changes. Run `xcodebuild build` before committing Swift changes.
 - [ ] **5** — AI features (read-only, independent of 4). Done: thread
   summaries. Not started: "why it hit the front page" one-liner, interest-tag
   filter/sort of the home list.
+  Follow-up optimization: prompt caching (`cache_control`) for the Anthropic
+  call. Deferred on purpose: each (story, model, language) summary is cached
+  in SQLite, so the only repeat of an identical prompt is Regenerate, and a
+  5-min cache write costs 1.25x input for little gain. Revisit when adding
+  multi-turn follow-up questions about a thread, or once per-call token usage
+  (`usage.cache_read_input_tokens`) is surfaced to measure it.
 
 Do not start a milestone before the previous one builds and runs on a
 simulator.
