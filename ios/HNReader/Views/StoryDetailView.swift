@@ -85,8 +85,9 @@ struct StoryDetailView: View {
             copyToast = nil
         }
         .toolbar {
-            // One menu, always present: the API key entry must work before
-            // the story has loaded, while the copy items need the story.
+            // One menu, always present: the AI settings entry (API key,
+            // language) must work before the story has loaded, while the copy
+            // items need the story.
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     if let story = viewModel.story {
@@ -102,7 +103,7 @@ struct StoryDetailView: View {
                         }
                         Divider()
                     }
-                    Button("Anthropic API key…", systemImage: "key") {
+                    Button("AI features…", systemImage: "key") {
                         showingKeySheet = true
                     }
                 } label: {
@@ -112,7 +113,7 @@ struct StoryDetailView: View {
             }
         }
         .sheet(isPresented: $showingKeySheet) {
-            APIKeySheet(settings: aiSettings)
+            APIKeySheet(settings: aiSettings, summaryViewModel: summaryViewModel)
         }
         // The view model asks for the sheet (missing/rejected key); the
         // toolbar button opens the same sheet by hand. After saving a key
@@ -129,10 +130,11 @@ struct StoryDetailView: View {
         .task {
             await viewModel.loadIfNeeded()
         }
-        // `id:` re-runs the task whenever the selected model changes, so the
-        // card swaps to that model's cached summary.
-        .task(id: aiSettings.model) {
-            await summaryViewModel.loadCached(model: aiSettings.model)
+        // `id:` re-runs the task whenever the selected model or language
+        // changes, so the card swaps to that combination's cached summary.
+        .task(id: aiSettings.variant) {
+            await summaryViewModel.loadCached(
+                model: aiSettings.model, language: aiSettings.language)
         }
     }
 

@@ -60,7 +60,9 @@ struct ThreadSummaryView: View {
             // Rows in a List are one big tap target by default; .borderless
             // makes just the button respond to the tap.
             Button {
-                Task { await viewModel.generate(model: settings.model) }
+                Task {
+                    await viewModel.generate(model: settings.model, language: settings.language)
+                }
             } label: {
                 Label(
                     viewModel.summary == nil ? "Summarize discussion" : "Regenerate",
@@ -161,7 +163,10 @@ private struct SummaryContent: View {
 }
 
 struct APIKeySheet: View {
-    let settings: AISettings
+    // @Bindable so the language Picker can write into the settings object.
+    @Bindable var settings: AISettings
+    // Read in `body` so the sheet notices when a summary starts or ends.
+    let summaryViewModel: ThreadSummaryViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
     @State private var saveFailed = false
@@ -182,6 +187,24 @@ struct APIKeySheet: View {
                 if saveFailed {
                     Text("Couldn't save the key to the Keychain.")
                         .foregroundStyle(.red)
+                }
+
+                // Takes effect at once; Save and Cancel only concern the key.
+                // Locked while a summary is running, like the model picker,
+                // so the result can't land under a different language.
+                Section {
+                    Picker("Language", selection: $settings.language) {
+                        ForEach(SummaryLanguage.allCases, id: \.self) { language in
+                            Text(language.displayName).tag(language)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(summaryViewModel.isLoading)
+                } header: {
+                    Text("Summary language")
+                } footer: {
+                    Text("Applies the next time you tap Summarize. Each language keeps its own cached summary.")
                 }
 
                 if settings.hasKey {
