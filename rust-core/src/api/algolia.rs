@@ -210,14 +210,36 @@ fn tokenize(html: &str) -> Vec<Token<'_>> {
 fn html_to_markdown(html: &str) -> String {
     let mut out = String::new();
     let mut open_link_href: Option<String> = None;
+    let mut in_pre = false;
 
     for token in tokenize(html) {
         match token {
-            Token::Text(text) => out.push_str(&escape_markdown(&decode_entities(text))),
+            Token::Text(text) => {
+                let decoded = decode_entities(text);
+                if in_pre {
+                    out.push_str(&escape_markdown(&decoded));
+                } else {
+                    // Browsers show a bare newline in HTML as a space, so
+                    // line breaks inside a paragraph are just source wrapping.
+                    let collapsed = collapse_whitespace(&decoded);
+                    let at_line_start = out.is_empty() || out.ends_with([' ', '\n']);
+                    let text = if at_line_start {
+                        collapsed.trim_start()
+                    } else {
+                        &collapsed
+                    };
+                    out.push_str(&escape_markdown(text));
+                }
+            }
             Token::Tag(tag) => {
                 let lower = tag.trim().to_ascii_lowercase();
                 if lower == "p" {
+                    out.truncate(out.trim_end_matches(' ').len());
                     out.push_str("\n\n");
+                } else if lower == "pre" {
+                    in_pre = true;
+                } else if lower == "/pre" {
+                    in_pre = false;
                 } else if lower == "a" || lower.starts_with("a ") {
                     if let Some(href) = extract_href(tag) {
                         out.push('[');
@@ -230,13 +252,31 @@ fn html_to_markdown(html: &str) -> String {
                     out.push_str(&href);
                     out.push_str(">)");
                 }
-                // <i>, </i>, <pre>, <code> and their closing tags are
-                // intentionally dropped — only links need to survive.
+                // <i>, <code> and their closing tags are intentionally
+                // dropped — only links and paragraph breaks need to survive.
             }
         }
     }
 
     out.trim().to_string()
+}
+
+/// HTML's rule outside `<pre>`: any run of whitespace is one space.
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !in_space {
+                out.push(' ');
+            }
+            in_space = true;
+        } else {
+            out.push(ch);
+            in_space = false;
+        }
+    }
+    out
 }
 
 fn extract_href(tag: &str) -> Option<String> {
@@ -372,6 +412,26 @@ mod tests {
     fn strips_non_link_tags_and_decodes_entities() {
         let html = "<p>Quoting &quot;Rust&quot; &amp; <i>emphasis</i>.";
         assert_eq!(html_to_markdown(html), "Quoting \"Rust\" & emphasis.");
+    }
+
+    #[test]
+    fn a_bare_newline_is_a_space_but_paragraph_breaks_survive() {
+        assert_eq!(html_to_markdown("so I mostly\napplied  to jobs"), "so I mostly applied to jobs");
+        // Whitespace around a paragraph break doesn't leak into the output.
+        assert_eq!(html_to_markdown("a \n<p> b\nc"), "a\n\nb c");
+        // A newline right before a link still separates the words.
+        assert_eq!(
+            html_to_markdown("see\n<a href=\"https://e.com\">e</a>"),
+            "see [e](<https://e.com>)"
+        );
+    }
+
+    #[test]
+    fn code_blocks_keep_their_newlines_and_indentation() {
+        assert_eq!(
+            html_to_markdown("<p>run:<p><pre><code>x\n  y</code></pre>"),
+            "run:\n\nx\n  y"
+        );
     }
 
     #[test]
