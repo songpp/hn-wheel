@@ -35,6 +35,12 @@ impl Store {
                 points INTEGER NOT NULL,
                 num_comments INTEGER NOT NULL
             );
+            -- The submitter's own text (Ask HN etc.). Its own table so existing
+            -- story_details rows need no migration; no row means a link post.
+            CREATE TABLE IF NOT EXISTS story_texts (
+                story_id TEXT PRIMARY KEY,
+                text TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS comments (
                 story_id TEXT NOT NULL,
                 position INTEGER NOT NULL,
@@ -140,6 +146,31 @@ impl Store {
                 story.num_comments,
             ],
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn load_story_text(&self, id: &str) -> rusqlite::Result<Option<String>> {
+        self.conn()
+            .query_row(
+                "SELECT text FROM story_texts WHERE story_id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    /// `None` removes any stored text, so a post whose body was deleted
+    /// stops showing the stale copy.
+    pub(crate) fn save_story_text(&self, id: &str, text: Option<&str>) -> rusqlite::Result<()> {
+        let conn = self.conn();
+        match text {
+            Some(text) => conn.execute(
+                "INSERT INTO story_texts (story_id, text) VALUES (?1, ?2)
+                 ON CONFLICT(story_id) DO UPDATE SET text = excluded.text",
+                params![id, text],
+            ),
+            None => conn.execute("DELETE FROM story_texts WHERE story_id = ?1", params![id]),
+        }?;
         Ok(())
     }
 
@@ -307,6 +338,21 @@ mod tests {
         updated.points = 999;
         store.save_story(&updated).unwrap();
         assert_eq!(store.load_story("1").unwrap().unwrap().points, 999);
+    }
+
+    #[test]
+    fn story_text_round_trips_and_none_clears_it() {
+        let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+
+        assert!(store.load_story_text("1").unwrap().is_none());
+
+        store.save_story_text("1", Some("body")).unwrap();
+        store.save_story_text("1", Some("edited")).unwrap();
+        assert_eq!(store.load_story_text("1").unwrap().as_deref(), Some("edited"));
+        assert!(store.load_story_text("2").unwrap().is_none());
+
+        store.save_story_text("1", None).unwrap();
+        assert!(store.load_story_text("1").unwrap().is_none());
     }
 
     #[test]

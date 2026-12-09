@@ -105,27 +105,42 @@ impl HnClient {
             let Some(story) = store.load_story(&id)? else {
                 return Ok(None);
             };
+            let text = store.load_story_text(&id)?;
             let comments = store.load_comments(&id)?;
-            Ok(Some(StoryDetail { story, comments }))
+            Ok(Some(StoryDetail {
+                story,
+                text,
+                comments,
+            }))
         })
         .await
     }
 
     pub async fn refresh_story_detail(&self, id: String) -> Result<StoryDetail, HnError> {
-        let (mut story, comment_nodes) = api::algolia::fetch_item(&self.http, &id).await?;
+        let api::algolia::Item {
+            mut story,
+            text,
+            comments: comment_nodes,
+        } = api::algolia::fetch_item(&self.http, &id).await?;
         let comments = model::flatten_comments(comment_nodes);
         story.num_comments = comments.len() as i32;
 
         let store = Arc::clone(&self.store);
         let to_save_story = story.clone();
+        let to_save_text = text.clone();
         let to_save_comments = comments.clone();
         run_blocking(move || {
             store.save_story(&to_save_story)?;
+            store.save_story_text(&id, to_save_text.as_deref())?;
             store.save_comments(&id, &to_save_comments)
         })
         .await?;
 
-        Ok(StoryDetail { story, comments })
+        Ok(StoryDetail {
+            story,
+            text,
+            comments,
+        })
     }
 
     /// `language` is a BCP 47 tag (e.g. "zh-Hant"). Language and model are
@@ -165,15 +180,16 @@ impl HnClient {
             let Some(story) = store.load_story(&id)? else {
                 return Ok(None);
             };
+            let text = store.load_story_text(&id)?;
             let comments = store.load_comments(&id)?;
-            Ok(Some((story, comments)))
+            Ok(Some((story, text, comments)))
         })
         .await?;
-        let Some((story, comments)) = cached else {
+        let Some((story, text, comments)) = cached else {
             return Err(HnError::NotFound(format!("story {story_id} isn't cached")));
         };
 
-        let prompt = summary::build_prompt(&story, &comments, &language)?;
+        let prompt = summary::build_prompt(&story, text.as_deref(), &comments, &language)?;
         let text = api::anthropic::complete_json(
             &self.http,
             &api_key,

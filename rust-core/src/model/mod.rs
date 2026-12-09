@@ -23,6 +23,9 @@ pub struct FlatComment {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct StoryDetail {
     pub story: Story,
+    /// The submitter's own text (Ask HN, text-only Show HN), in the same
+    /// Markdown subset as `FlatComment::text`. `None` for link posts.
+    pub text: Option<String>,
     pub comments: Vec<FlatComment>,
 }
 

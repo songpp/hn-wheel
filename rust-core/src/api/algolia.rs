@@ -86,6 +86,8 @@ struct AlgoliaItem {
     url: Option<String>,
     author: Option<String>,
     points: Option<i32>,
+    /// HTML body of a text post. Null for link posts.
+    text: Option<String>,
     #[serde(default)]
     children: Vec<AlgoliaComment>,
 }
@@ -103,10 +105,13 @@ struct AlgoliaComment {
 /// Fetches a story plus its whole comment tree in one request — the reason
 /// CLAUDE.md picks Algolia over the official Firebase API here, which would
 /// need one request per comment.
-pub(crate) async fn fetch_item(
-    client: &reqwest::Client,
-    id: &str,
-) -> Result<(Story, Vec<CommentNode>), HnError> {
+pub(crate) struct Item {
+    pub story: Story,
+    pub text: Option<String>,
+    pub comments: Vec<CommentNode>,
+}
+
+pub(crate) async fn fetch_item(client: &reqwest::Client, id: &str) -> Result<Item, HnError> {
     let response = client
         .get(format!("{ITEMS_ENDPOINT}/{id}"))
         .send()
@@ -125,8 +130,10 @@ pub(crate) async fn fetch_item(
         .await
         .map_err(|err| HnError::Decode(err.to_string()))?;
 
-    let comment_nodes: Vec<CommentNode> = body.children.into_iter().map(comment_to_node).collect();
+    Ok(into_item(body))
+}
 
+fn into_item(body: AlgoliaItem) -> Item {
     // num_comments is computed from the flattened tree by the caller rather
     // than trusted off this response — the item endpoint doesn't reliably
     // carry a count field, and a live count from what we just fetched is
@@ -139,8 +146,17 @@ pub(crate) async fn fetch_item(
         points: body.points.unwrap_or(0),
         num_comments: 0,
     };
+    let text = body
+        .text
+        .as_deref()
+        .map(html_to_markdown)
+        .filter(|text| !text.is_empty());
 
-    Ok((story, comment_nodes))
+    Item {
+        story,
+        text,
+        comments: body.children.into_iter().map(comment_to_node).collect(),
+    }
 }
 
 fn comment_to_node(comment: AlgoliaComment) -> CommentNode {
@@ -329,6 +345,27 @@ mod tests {
         assert_eq!(candidates[1].story.id, "3");
         assert_eq!(candidates[1].story.author, "");
         assert_eq!(candidates[1].story.points, 0);
+    }
+
+    #[test]
+    fn keeps_a_text_posts_body_as_markdown_and_drops_an_empty_one() {
+        let item = |text: &str| -> Item {
+            into_item(
+                serde_json::from_str(&format!(
+                    r#"{{"id": 7, "title": "Ask HN: q", "author": "a", "points": 3, "text": {text}, "children": []}}"#
+                ))
+                .unwrap(),
+            )
+        };
+
+        let ask = item(r#""Why?<p>See <a href=\"https://example.com\">this</a>.""#);
+        assert_eq!(
+            ask.text.as_deref(),
+            Some("Why?\n\nSee [this](<https://example.com>).")
+        );
+        assert!(item("null").text.is_none());
+        assert!(item(r#""""#).text.is_none());
+        assert!(item(r#""<p>""#).text.is_none());
     }
 
     #[test]
