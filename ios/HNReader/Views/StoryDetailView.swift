@@ -27,7 +27,7 @@ struct StoryDetailView: View {
     var body: some View {
         List {
             if let story = viewModel.story {
-                StoryHeader(story: story)
+                StoryHeader(story: story, text: viewModel.text)
                     .listRowBackground(Theme.paper)
                     .listRowSeparator(.hidden)
             }
@@ -147,6 +147,8 @@ struct StoryDetailView: View {
 
 private struct StoryHeader: View {
     let story: Story
+    /// The submitter's own text (Ask HN, text-only Show HN). Nil for link posts.
+    let text: String?
     // Same default-browser hand-off that comment links use.
     @Environment(\.openURL) private var openURL
 
@@ -169,6 +171,12 @@ private struct StoryHeader: View {
                 titleBlock(opensArticle: false)
             }
             StoryStats(story: story)
+            if let text {
+                Text(AttributedString(rustMarkdown: text))
+                    .font(.body)
+                    .foregroundStyle(Theme.inkSecondary)
+                    .padding(.top, 4)
+            }
         }
         .padding(.vertical, 6)
     }
@@ -205,7 +213,7 @@ private struct CommentRow: View {
                     .foregroundStyle(Theme.muted)
             }
             if let text = comment.text {
-                Text(markdown(text))
+                Text(AttributedString(rustMarkdown: text))
                     .font(.body)
                     .foregroundStyle(Theme.inkSecondary)
             }
@@ -227,22 +235,6 @@ private struct CommentRow: View {
     private func relativeTime(_ createdAt: Int64) -> String {
         Date(timeIntervalSince1970: TimeInterval(createdAt))
             .formatted(.relative(presentation: .named))
-    }
-
-    // Rust emits comment bodies as a small Markdown subset (links only —
-    // see FlatComment.text). `.inlineOnlyPreservingWhitespace` parses links
-    // and other inline spans while leaving block syntax (headings, lists)
-    // untouched, so a comment that happens to start a line with "#" or "-"
-    // still renders as plain text rather than a heading or bullet.
-    // Tapping a rendered link opens it via SwiftUI's default `openURL`
-    // action, which hands off to the device's default browser.
-    private func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(
-            markdown: text,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        )) ?? AttributedString(text)
     }
 }
 

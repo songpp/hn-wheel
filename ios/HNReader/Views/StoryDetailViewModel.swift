@@ -4,6 +4,7 @@ import RustCore
 @Observable
 final class StoryDetailViewModel {
     private(set) var story: Story?
+    private(set) var text: String?
     private(set) var comments: [FlatComment] = []
     private(set) var isLoading = false
     private(set) var errorMessage: String?
@@ -55,6 +56,7 @@ final class StoryDetailViewModel {
     @MainActor
     private func apply(_ detail: StoryDetail) {
         story = detail.story
+        text = detail.text
         comments = detail.comments
     }
 }
